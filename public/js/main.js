@@ -62,6 +62,7 @@ import { installDeviceSupport, useFullscreen, useScreenWakeLock } from './ui/dev
 import { isCombatPhase } from './ui/gameLogic/phases.js';
 import { registerImportedAssetWorker } from './assetCache.js';
 import { LoadoutHost } from './screens/loadout.js';
+import { ThemeScreenHost } from './screens/themeScreen.js';
 import { StatsHost, useStatsOpen } from './screens/stats.js';
 import { LobbyPluginHost } from './ui/pluginTag.js';
 import { CoveredVersionVote } from './ui/versionVote.js';
@@ -76,6 +77,7 @@ import { installContent, installContentSet, installLobbyPlugins } from './conten
 import { cosmetics } from './cosmetics.js';
 import { actions } from './ui/gameActions.js';
 import { sanitizeVersions, roomVersion, isDefaultVersion, matchFrameVersion, musicSeason, seasonOf, startupVersion, REGULATION_SEASON } from './versions.js';
+import { acceptedSpectatorSeats } from '../../shared/constants.js';
 
 const RESTORE_GRACE_MS = 1500;
 const JOIN_DELAY_MS = 350;
@@ -186,6 +188,8 @@ function onWelcome(msg) {
     testMode: msg.testMode === true,
     // the official versions the server enables (protocol §2; absent: the switch is off — versions.js)
     versions: sanitizeVersions(msg.versions),
+    // Absent or unusable: null, and the lobby hint falls back to MAX_SPECTATORS (an old server).
+    maxSpectators: acceptedSpectatorSeats(msg.maxSpectators),
   });
   welcomeAt = Date.now();
 
@@ -383,9 +387,11 @@ function App() {
   useLang(); // a language switch re-renders the whole tree in place
   const [error, resetError] = useErrorBoundary((err) => console.error('[ui] screen crashed', err));
   const Screen = SCREENS[route] || LobbyScreen;
+  // the backdrop comes after the screen (its z-index keeps it under): theme.css hides it under a screen that paints all of
+  // itself with a sibling rule (§37.413)
   return html`<div class="app-root">
-    <div class="app-bg" aria-hidden="true"></div>
     ${error ? html`<${ScreenCrashed} error=${error} reset=${resetError} />` : html`<${Screen} key=${route} />`}
+    <div class="app-bg" aria-hidden="true"></div>
     <${TrustedNotice} />
     <${ConnectionBanner} />
     <${ToastHost} />
@@ -395,6 +401,7 @@ function App() {
     <${LoadoutHost} />
     <${LobbyPluginHost} />
     <${StatsHost} />
+    <${ThemeScreenHost} />
     <${VoteOverOverlays} />
   </div>`;
 }
@@ -488,8 +495,16 @@ async function boot() {
   // a cosmetic plugin's sound that will not load falls back like its art (content.js, DESIGN §32 P1a)
   installAudio({ getManifest: () => data.get('assets'), subscribe: store.subscribe, getState: store.get, selectRoute, seasonOf: musicSeason, settings: settingsStore.get(),
     onFailed: (url) => cosmetics.fail(url) });
-  // …and the music follows the art: the screen's track again when the cosmetic layers change its URLs
+  // …and the music follows the art: the screen's track again when the cosmetic layers change its URLs.
+  // installAudio runs before assets load, so the seasons key is chosen again once the manifest is in: a version id
+  // only when that file lists audio.seasons[<id>] (versions.js musicSeason). A missing file leaves the key alone.
   cosmetics.subscribe(() => audio.refreshBgm());
+  data.subscribe((name) => {
+    if (name !== 'assets') return;
+    const manifest = data.get('assets');
+    if (!manifest || typeof manifest !== 'object') return;
+    audio.setSeason(musicSeason(store.get(), manifest));
+  });
   // 自定义大厅背景与音乐 (ui/lobbyMedia.js): the player's own files of this browser, the music from the title on
   installLobbyMedia();
   data.load('assets').catch(() => {});

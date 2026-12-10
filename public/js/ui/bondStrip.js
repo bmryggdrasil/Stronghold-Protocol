@@ -157,20 +157,20 @@ function BondScroller({ count, children }) {
   </div>`;
 }
 
-/** The numeral over the disc (gameLogic bondStage; nothing at 0). Use the original III sprite; crop out five-pixel stroke periods for I and II. */
+/**
+ * The phase level over the disc (gameLogic bondStage; nothing at 0), drawn as the official bond_level_1–3 sprites are:
+ * one to three white bars (client [uc]autochessbattle hud/autochess_hud_bond_item, 24 × 24 px: bars 3 × 12 px, 2 px
+ * apart, centred, in a soft dark halo; bond.css .bslot__stage-bars). Not the mirror's `hudBondItem/bond_level_3.png`:
+ * that file is a byte copy of the folder's select_frame (the selection bracket), and the old crop of it read as a thin
+ * mint line instead of Ⅰ / Ⅱ (the owner, 2026-11-30). A level above Ⅲ (none in the data) is the plain numeral.
+ */
 function BondStage({ stage }) {
-  const [badSrc, setBadSrc] = useState(null);
   if (!(stage > 0)) return null;
   const numeral = stageNumeral(stage);
   const label = t('阶段 {tier}', { tier: numeral });
-  const src = uiUrl(data.get('assets'), 'hudBondItem/bond_level_3');
-  if (stage > 3 || !src || badSrc === src) return html`<span class="bslot__stage" aria-label=${label}>${numeral}</span>`;
-  const left = stage === 1 ? .09 : stage === 2 ? .14 : .24;
+  if (stage > 3) return html`<span class="bslot__stage" aria-label=${label}>${numeral}</span>`;
   return html`<span class="bslot__stage" aria-label=${label} title=${label}>
-    <span class="bslot__stage-sprite" style=${`--stage-left: ${left}rem; --stage-width: ${stage === 3 ? .24 : left + .05}rem`} aria-hidden="true">
-      <span class="bslot__stage-left"><img src=${src} alt="" draggable=${false} onError=${() => setBadSrc(src)} /></span>
-      ${stage < 3 ? html`<span class="bslot__stage-right"><img src=${src} alt="" draggable=${false} onError=${() => setBadSrc(src)} /></span>` : null}
-    </span>
+    <span class="bslot__stage-bars" aria-hidden="true">${Array.from({ length: stage }, (_, i) => html`<i key=${i}></i>`)}</span>
   </span>`;
 }
 
@@ -254,7 +254,8 @@ export function BondStrip({ bonds, layersDisabled = false, onOpen, openId = null
  * @param {{ bondId: string, entry?: any, priv?: any, banned?: string[], onClose: Function,
  *   onPrevious?: (()=>void)|null, onNext?: (()=>void)|null,
  *   onMember?: (chessId:string, items?:string[]|null, standInFor?:string|null, diy?:any)=>void,
- *   place?: 'left'|'beside'|'besideR'|'right'|'center'|null, over?: boolean, beside?: 'left'|'right'|'center'|null, owner?: string|null, ownerId?: string|null, off?: boolean, morphMode?: string, modal?: boolean }} props —
+ *   place?: 'left'|'beside'|'besideR'|'right'|'center'|null, over?: boolean, beside?: 'left'|'right'|'center'|null, owner?: string|null, ownerId?: string|null, off?: boolean, morphMode?: string, modal?: boolean, dimUnowned?: boolean }} props
+ *   `dimUnowned`: grey the members this player does not own (default; false before the match: briefing, draft) —
  *   `place`: where it opens (gameLogic bondPopupPlace; `beside: 'left'` = the older spelling of 'beside'); `over`: above the
  *   detail card; `owner`: the watched teammate's name (`entry` / `priv` are then theirs: ui/watchBonds.js); `onMember`
  *   gets a 变形同构体 row's item ids too (its card shows the pair and the granted chip), null for a plain member, and a
@@ -268,7 +269,7 @@ export function BondStrip({ bonds, layersDisabled = false, onOpen, openId = null
  *   An add-on stays on `off`.
  *   `entry.harmony` (the server's bond views: the +1 调和 added to `count`): 在场 n（含调和 +1） and the 调和 row
  */
-export function BondPopup({ bondId, entry, priv, banned = [], onClose, onMember, place = null, over = false, beside = null, owner = null, ownerId, off = false, coreAbsent = false, morphMode = 'official', modal = false, onPrevious = null, onNext = null }) {
+export function BondPopup({ bondId, entry, priv, banned = [], onClose, onMember, place = null, over = false, beside = null, owner = null, ownerId, off = false, coreAbsent = false, morphMode = 'official', modal = false, dimUnowned = true, onPrevious = null, onNext = null }) {
   const { record: b, count, thresholds: th, tier: reachedTier, stage: reachedStage, phased, layers, tempLayers, total } = bondDisplay(bondId, entry);
   if (!b) return null;
   // A greyed regulation core has its own explanation, distinct from a mode-disabled bond.
@@ -344,15 +345,19 @@ export function BondPopup({ bondId, entry, priv, banned = [], onClose, onMember,
         : html`<div class="bpop__harmony" role="note" data-harmony=${harmony} title=${harmonyText}>
           <${BondGlyph} bondId=${HARMONY_BOND} /><b>${harmonyName} +${harmony}</b><span>${harmonyText}</span></div>`) : null}
       <div class="bpop__members" style=${`--bpop-inactive-border: ${uiBackground('bondChar/avatar_border')}`}>
-        ${members.filter(mb => !mb.banned).map((mb) => {
+        ${members.map((mb) => {
+          // a banned member stays in the list, greyed and marked (as the 盟约 periods drew it — the owner, 2026-12-04:
+          // a banned bond's card showed the members still in play instead of the banned ones); before the match nobody owns
+          // anyone, so the briefing and the draft (`dimUnowned` false) grey only the banned
           const si = siOf(mb);
           const name = si ? si.name : mb.name;
           const items = mb.granted && Array.isArray(mb.items) ? mb.items : null;
-          return html`<${onMember ? 'button' : 'div'} key=${mb.id} type=${onMember ? 'button' : undefined} class=${cx('bpop__member', mb.onBoard && 'is-on', mb.owned && !mb.onBoard && 'is-owned', mb.granted && 'is-granted', si && 'is-standin')}
+          return html`<${onMember ? 'button' : 'div'} key=${mb.id} type=${onMember ? 'button' : undefined} class=${cx('bpop__member', mb.onBoard && 'is-on', mb.owned && !mb.onBoard && 'is-owned', mb.banned && 'is-banned', mb.granted && 'is-granted', si && 'is-standin')}
               onClick=${onMember ? () => (si ? onMember(mb.id, items, si.standInFor) : mb.pick ? onMember(mb.id, items, null, mb.pick) : onMember(mb.id, items)) : undefined}
               data-granted=${mb.granted ? '1' : null} data-standin=${si ? si.charId : null} data-diy=${mb.diy ? mb.rec?.charId || '1' : null}
-              title=${`${name}${si ? t('（{note}）', { note: standInForText(mb.name) }) : ''}${mb.granted ? t('（变形同构体：视为本盟约成员）') : ''}${mb.onBoard ? t('（在场）') : mb.owned ? t('（整备区）') : ''}`}>
-            <${SquareOperatorThumb} id=${mb.id} ownerId=${ownerId ?? priv?.playerId} dim=${!mb.owned} rec=${si || mb.rec || getChess(mb.id)} title=${name} />
+              title=${`${name}${si ? t('（{note}）', { note: standInForText(mb.name) }) : ''}${mb.granted ? t('（变形同构体：视为本盟约成员）') : ''}${mb.banned ? t('（本局禁用）') : mb.onBoard ? t('（在场）') : mb.owned ? t('（整备区）') : ''}`}>
+            <${SquareOperatorThumb} id=${mb.id} ownerId=${ownerId ?? priv?.playerId} dim=${mb.banned || (dimUnowned && !mb.owned)} rec=${si || mb.rec || getChess(mb.id)} title=${name} />
+            ${mb.banned ? html`<span class="bpop__ban" aria-hidden="true"><${Icon} name="close" /></span>` : null}
             <span class="bpop__mname">${name}</span>
             ${mb.granted ? html`<span class="bpop__iso" aria-hidden="true">${t('同构')}</span>` : null}
             ${mb.diy ? html`<span class="bpop__iso bpop__diy" data-diy="1" aria-hidden="true">${t('自选')}</span>` : null}

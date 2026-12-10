@@ -202,6 +202,20 @@ export class GameData {
 
   chess(id) { return own(this._chess, id); }
   item(id) { return own(this._items, id); }
+  /**
+   * The fused (二合一) items: every `canFuse` record's `fuseResult` (规程; empty in the 盟约 periods). The 同盟盟约速查
+   * row draws each operator's carried items as bars above its portrait — white for a normal item, yellow for a fused
+   * one (the owner, 2026-11-30, reading the official panel) — so MatchViews._boardOps sends only these 0/1 flags.
+   * Cached: the table is the version's and never changes.
+   * @returns {Set<string>}
+   */
+  fusedItemIds() {
+    if (!this._fusedItems) {
+      this._fusedItems = new Set();
+      for (const it of Object.values(this._items)) if (it && it.canFuse === true && typeof it.fuseResult === 'string') this._fusedItems.add(it.fuseResult);
+    }
+    return this._fusedItems;
+  }
   bond(id) { return own(this._bonds, id); }
   band(id) { return own(this.raw.bands, id); }
   garrison(id) { return own(this.raw.garrisons, id); }
@@ -447,20 +461,22 @@ export class GameData {
   }
 
   /**
-   * Official enemy multipliers of round r (config enemyScale: the PRTS stack table × the season's effect values, 终极 急行军
-   * from R3 — ×1.15 on 下半, ×1.30 on 规程; tools/build-data.mjs enemyStepsOf). `supplyHpMul`
-   * (only when ≠ 1: co-op 终极 R5–R15) = the share of hpMul from 补给线 / 补给线II (config `supplyHp`), effects whose
-   * `enemy_exclude` leaves out the 14 器物 hit-count keys — they take hpMul / supplyHpMul (archetypes.js `times`).
+   * Per-round enemy effects from config.enemyScale. `supplyHpMul` is the share of HP from effects that
+   * exclude hit-count 器物. Measured 规程 co-op rows also carry the additive ASPD (0 on 标准 / 险境 / 绝境) and
+   * the common exclusion list.
    */
   baseEnemyScale(r) {
     const e = this.mode.enemyScale && this.mode.enemyScale[String(r)];
     if (!e || typeof e !== 'object') return { hpMul: 1, atkMul: 1, speedMul: 1 };
     const supply = numOr(e.supplyHp, 1);
+    const aspdAdd = numOr(e.aspdAdd, 0);
     return {
       hpMul: Math.max(0.01, numOr(e.hp, 1)),
       atkMul: Math.max(0, numOr(e.atk, 1)),
       speedMul: Math.max(0.01, numOr(e.speed, 1)),
       ...(supply > 0 && supply !== 1 ? { supplyHpMul: supply } : {}),
+      ...(aspdAdd !== 0 ? { aspdAdd } : {}),
+      ...(typeof e.excludeEffect === 'string' ? { roundEnemyExcludeEffect: e.excludeEffect } : {}),
     };
   }
 
@@ -528,6 +544,9 @@ export class GameData {
       difficulties: Array.isArray(h.difficulties) ? h.difficulties : DEFAULTS.hiddenCore.difficulties,
     };
   }
+  /** 规程 noStack bonds have no hidden layer balance; covenant keeps its recorded rules. */
+  get regulationLayers() { return this.config.version?.family === 'regulation'; }
+
   get regulationBondDraw() { return this.config.version?.rules?.bondDraw === 'regulation'; }
 
   /** Per-tier 选择自编 caps, or null when this data has no CUSTOM_CHECK step and limit map. */
@@ -564,7 +583,9 @@ export class GameData {
     const b = this.config.bandDraft && typeof this.config.bandDraft === 'object' ? this.config.bandDraft : {};
     return {
       skipsPerPlayer: Number.isInteger(b.skipsPerPlayer) && b.skipsPerPlayer >= 0 ? b.skipsPerPlayer : DEFAULTS.bandDraft.skipsPerPlayer,
-      timeoutBandId: typeof b.timeoutBandId === 'string' && this.band(b.timeoutBandId) ? b.timeoutBandId : this.defaultBandId,
+      // a strategy this mode offers: the configured one, else the default band, else the mode's first (GitHub #1048:
+      // 规程's data named 盟约's band_bldsk, which 规程 does not have)
+      timeoutBandId: [b.timeoutBandId, this.defaultBandId].find((id) => typeof id === 'string' && this.bandAllowed(id)) ?? this.bandIds()[0] ?? this.defaultBandId,
     };
   }
 

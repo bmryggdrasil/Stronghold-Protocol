@@ -39,6 +39,7 @@ is stripped). Other files that the manifest does not name are ignored and listed
   "images": { "shop_main": "ui/shop.png", "prep_ready": { "src": "ui/ready.png", "slice": [12, 24, 12, 24] } },
   "banners": { "gameStart": "fx/start.webp", "rest": { "src": "fx/rest.webp", "slice": [8, 9, 10, 11] } },
   "voice": { "AUTOCHESS_GAME_START": ["v/start1.ogg", "v/start2.ogg"] },
+  "voiceLangs": { "jp": { "AUTOCHESS_GAME_START": ["v/jp/start1.ogg"] } },
   "character": { "image": "ui/char.webp" }
 }
 ```
@@ -53,6 +54,10 @@ centre stays the element's own fill. A banner may be a path or the same `{ "src"
 The official 卫戍协议终端 pack (`ac_n_initial`) is the exception on the ready button, the 联防 plate and the result box:
 there its sliced sprites are drawn as the game draws them, whole (`fill`), with none of our fill or shadow under or
 round them, so ready_bg's glow and round_bg's / bg_all's soft shadow lie over the field (GitHub #963).
+`voiceLangs` is optional: the same triggers in other dubs, keyed by the 语音语言 names `jp`, `en` and `kr`
+(`shared/uiTheme.js` `THEME_VOICE_DUBS`); `voice` holds the Chinese lines and is the fallback. Each dub is checked as
+`voice` is (≤ 8 lines per trigger, audio files the pack has); an unknown dub or trigger is reported unused. The rule
+that picks a dub is under [Voice](#voice).
 `character` is optional. It is either `{ "image" }` (a path or `{ "src", "slice" }`) or
 `{ "spine": { "skel", "atlas", "textures" }, "anims": { "idle", "voice": { "cn_001": "Happy" } } }`, not both.
 A bad character drops that key and keeps the pack. A bad `anims` drops only `anims`.
@@ -82,9 +87,10 @@ including the lobby. They do not recolor anyone else's screen.
 
 ## Colours
 
-Official names from `skinColorDataDict`. A key with no element is accepted and reported unused
-(`garrisonIconColor2`, `garrisonIconColor3`). A colour is painted only while that key is present, and only inside
-the match (`.gm`).
+Official names from `skinColorDataDict`. Every accepted key is kept in the pack. `garrisonIconColor2` /
+`garrisonIconColor3` paint no CSS variable but are not reported as unused: the canvas shop tints a 5- / 6-tier
+garrison icon with them (`ui/shop/adapter/model.js` `garrisonTintFor`). A colour is painted only while that key is
+present, and only inside the match (`.gm`).
 
 | Key | Custom property | Where |
 |---|---|---|
@@ -151,6 +157,12 @@ official size: one prefab unit is .0144rem (`--sp-slice-rem-<slot>`; the client 
 | `shop_shadow` | (both shops) the shop background's shadow | `.gm__hud > .shopbg::before` | stretched across the screen's bottom edge, 237 units high (ac_n_initial's `bg_shadow`, about 284 px at 1600×900); the official shadow layer steps aside (§37.238). Official packs omit it: the background is their `panel_shop_main` group (below) |
 | `bond_strip` | (ours) bond strip | `.bstrip` | stretch |
 | `detail_panel` | (ours) detail | `.dpanel` | stretch |
+| `own_dialog` | (ours) dialog | `.modal__box` | see 「自制界面」. Only inside a match, and only while 自制界面跟随主题 is on |
+| `own_panel` | (ours) DP box and the view switch | `.dpbox`, `.vswitch` | stretch, or a frame when `slice` is set |
+| `own_team_row` | (ours) player plate | `.team__info` | stretch over the gradient |
+| `own_avatar_frame` | (ours) avatar frame | `.team .pavatar` | a frame on `::after`. 9-slice without fill when `slice` is set, otherwise stretch |
+| `own_side_button` | (ours) effect column | `.effect` | stretch or a frame, replacing the border and the plate |
+| `own_menu_button` | (ours) corner buttons | `.gm__corner` buttons (settings, guide, emote), `.gm .fsbtn` | stretch or a frame, replacing the plate and the border |
 
 Accepted and reported unused, because this client has no element for them: `img_check_buff_back`,
 `img_check_buff_normal`, `img_check_buff_count`, `win_streak`, `effect_choose_group_tip`,
@@ -161,6 +173,97 @@ The 规程 升级 button is each official pack's `panel_shop_main` `group_upgrad
 prefab (normal, double-check after the first tap, disable, max; `ui/regHud.js` `regUpgradeModel`). A non-official theme
 shows the ac_n_initial one when that pack is installed, else the same layout in CSS colours; no slot replaces it.
 
+## 自制界面 (our own interface)
+
+设置 → 外观「自制界面跟随主题」 (`themeOwnUi`, default on, directly under 主题动画) makes the match UI this
+remake drew itself follow the active pack. That is the settings dialog and the other dialogs, the player list on the
+left, the effect column on the right, and the corner buttons. It applies to the three official packs and to a
+third-party pack. Off: no derived tokens and no `own_*` pictures. A pack's explicit `tokens` still apply everywhere,
+as they do today, and they win over the derived values (those names are left out of the derived rule).
+
+The derived palette is written once, as `html[data-sp-match] { … }` in `<style id="sp-own-ui">`. `GameScreen` sets
+`data-sp-match` on `<html>` for the whole time it is mounted (briefing, draft, the match, the result) and removes it
+on unmount. Dialogs opened from the match mount outside `.gm`, so the rule is on `<html>` and still reaches them.
+The lobby is not inside a match and keeps today's colours. With no pack, the built-in look, or the setting off, the
+style element is cleared.
+
+`skinLightColor` is L and `skinDarkColor` is D. One of them stands for both. Neither means no derived tokens.
+Mix is sRGB, `a·(1−t) + b·t` per channel, rounded. The alpha of an 8-digit hex is ignored.
+
+| Token | Value |
+|---|---|
+| `--mint-500` | L |
+| `--mint-400` | mix(L, `#fff`, .15) |
+| `--mint-600` | mix(L, D, .25) |
+| `--mint-glow` | mix(L, `#fff`, .30) |
+| `--mint-700` | mix(mix(L, D, .5), `#000`, .30) |
+| `--mint-800` | mix(D, `#000`, .60) |
+| `--mint-900` | mix(D, `#000`, .80) |
+| `--mint-a10` / `--mint-a20` / `--mint-a35` | `rgba(L, .10)` / `.20` / `.35` |
+| `--text-on-mint` | relative luminance(L) > .40 ? `#0c0f0e` : `#f2f2f2` |
+| `--bg-0` `--bg-ink` | mix(default, D, .06) |
+| `--bg-1` `--bg-glass` `--modal-bottom` | mix(default, D, .07). `--bg-glass` keeps its alpha and mixes the rgb only |
+| `--bg-2` `--modal-top` | mix(default, D, .08) |
+| `--bg-3` | mix(default, D, .09) |
+| `--bg-4` | mix(default, D, .10) |
+| `--line` / `--line-2` / `--line-3` | mix(default, D, .16 / .18 / .20) |
+
+Text, gold, amber, red, ice, tiers, levels and difficulty are not derived. The defaults live in
+`OWN_UI_TOKEN_DEFAULTS` (`shared/uiTheme.js`) and match `public/css/theme.css`. Three of them are new tokens, with
+today's literals so the built-in look does not change: `--bg-ink: #080b0a` (the `rgba(8, 11, 10, a)` plates),
+`--modal-top: #1c2320`, `--modal-bottom: #111513` (the dialog gradient).
+
+The six slots above are drawn only under `html[data-sp-match]` and only while the setting is on. `own_dialog` with a
+`slice` is a frame on `::before` (border-image **with** fill, at `--sp-slice-rem-own_dialog`). The box keeps its
+tinted fill, `.modal__stripe` is hidden, and `padding-top` is the frame's top width (`--sp-slice-top-own_dialog`) so
+the title sits under the art's title bar. Without a slice the picture stretches over that fill. `own_panel` stretches,
+or uses the same frame when `slice` is set. `own_team_row` stretches over the name plate (a slice is accepted and
+still stretches). `own_avatar_frame` is a frame on `::after` (`inset: -.04rem`, no pointer events), 9-slice **without**
+fill when `slice` is set, otherwise stretched. The is-self and is-watched rings stay. `own_side_button` replaces the
+effect column's border and plate; the icon stays centred and uses `--sp-own-side-icon` (default 86%). `own_menu_button`
+replaces the corner plates and borders; the icons keep their colour.
+
+A pack's own `images` entry wins. An official pack that omits a slot gets a sprite from `OWN_UI_SPRITES`
+(`public/js/ui/ownUi.js`), resolved the same way as the regulation shop chrome (the installed group or an imported
+official pack; a missing file is no picture for that slot; no fallback onto another theme). [ASSUMED] These elements
+have no official counterpart. The choices below are ours and get tuned from screenshots.
+
+| Slot | ac_s_closur | ac_n_iron | ac_n_initial |
+|---|---|---|---|
+| `own_dialog` | `window_main_frame`, slice [38, 62, 16, 124] | `frame_outline`, slice [8, 8, 8, 8] | `check_frame`, slice [8, 8, 8, 8] |
+| `own_panel` | `rest_window_back`, slice [12, 8, 4, 8] | `frame_outline`, slice [8, 8, 8, 8] | `frame`, slice [10, 10, 10, 10] |
+| `own_team_row` | `player_bg` | `player_bg` | `player_bg` |
+| `own_avatar_frame` | `img_player_damage_frame02`, slice [26, 0, 15, 0], placed as in its 首领伤害 ranking (80.65 × 83 around a 70-unit portrait, the title bar half above; `around`) | `frame1_normal`, slice [8, 8, 8, 8] | `frame_glow`, slice [12, 12, 12, 12] |
+| `own_side_button` | `frame_highlv_tv` (icon 58%) | `frame2_normal`, slice [6, 6, 6, 6] | `frame_glow`, slice [12, 12, 12, 12] |
+| `own_menu_button` | `tip_bg` | `frame2_normal`, slice [6, 6, 6, 6] | `frame_glow`, slice [12, 12, 12, 12] |
+
+A third-party pack has no row in that table. Its `colors` still recolour the match UI, and it sets the six slots
+itself when it wants the art. The same elements are used in a 盟约 match and a 规程 match.
+
+**The dialog's close (§37.457).** `Modal` renders a close button `.modal__x` in the box's top-right corner whenever it
+has `onClose`. It is hidden unless the dialog passes `closeX` (then it shows as an outlined ✕, takes the first focus
+and the dialog has no 关闭 in its footer: the strategy draft's 本局信息) or the theme's dialog frame draws a ✕ of its own.
+可露希尔's `window_main_frame` draws ＿ □ ✕ in its title bar: its `OWN_UI_SPRITES` row carries `close: { right: 16, top: 13 }`
+(the ✕'s centre in sprite units from the top-right corner). `applyOfficialOwnSprites` writes `--sp-own-x-r` /
+`--sp-own-x-t` and `data-sp-own-dialog-x` on `<html>`, and every closable dialog of the match puts a see-through
+`.modal__x` on that ✕ (centre at those units × .0144rem, the frame's corner scale), so the drawn ✕ closes; a `closeX`
+dialog shows no second ✕. A pack's own frame does the same with `"own_dialog": { "src", "slice", "close": [right, top] }`:
+two integers 0–4096, the ✕'s centre in the picture's pixels from its top-right corner, used only with a slice (explicit,
+as the corner is drawn at the slice scale). `applyThemeTo` writes the same variables and flag; a bad value is refused as
+`bad-close` (关闭按钮位置无效) and only the position is dropped, the picture stays. `close` on another slot is ignored.
+
+**The bond sprites' tint (§37.457).** The bond board sprites (`ui/bondBoardIcon/*`, the ring and the lit centre) are one
+mint picture for every theme. The derived rule also carries `--sp-own-tint` (`ownUiTint` in `shared/uiTheme.js`): the
+`hue-rotate() saturate() brightness()` chain whose result on the sprites' accent `#4ed8af` is closest to L (D when L is
+missing), by the browser's filter matrices (a grid search with two finer passes; saturate 0–2.5, brightness 0.8–1.2 so
+the shading stays; a near-black colour gives `saturate(0) brightness(0.7)`; no filter when the accent already is L).
+`bond.css` applies it to `.bond.is-sprite .bond__disc::before` and `.bond__core::before` under `html[data-sp-match]`;
+the lit centre's backing colour is `--sp-own-tint-base` (the untinted default `#59f4ca`), so the filter turns it like
+the sprite. Disabled and empty rings stay grey. The official packs give: ac_s_closur `hue-rotate(51deg) saturate(2.5)
+brightness(0.98)` (cyan), ac_n_iron `hue-rotate(1deg) saturate(0.19) brightness(1.13)`, ac_n_initial
+`hue-rotate(1deg) saturate(2.2) brightness(1.16)`. [ASSUMED] How the official client draws bond icons under a theme was
+not measured.
+
 ## Official packs
 
 设置 → 界面主题 lists a card for each installed group `themes/ac_n_initial`, `themes/ac_n_iron`,
@@ -168,23 +271,78 @@ shows the ac_n_initial one when that pack is installed, else the same layout in 
 and `skinDesc`. It is not deletable and it is not one of the 8 imported packs. A lite zip with no group shows
 nothing extra. Choosing one fetches `theme.json` and the files it names, turns pictures and voice into blob
 URLs, and plays a Spine from the served URL. The choice is still `settings.uiTheme`. A saved official id whose
-group is missing returns to the built-in look with no “主题已损坏” notice. A fetch that fails does show that notice.
+group is missing falls back to the built-in look: the boot does that quietly, and the re-check that runs when
+设置 → 界面主题 opens (`uiTheme.js` `revalidateActiveTheme`) clears the stored id and shows the 「这个主题已损坏」 notice.
+A fetch that fails does show that notice.
 
 | id | Card | Character on `.funds` (目前资金) |
 |---|---|---|
 | `ac_n_initial` | 卫戍协议终端（官方贴图） | UI Spine `trap_1096_acshopup`, idle `Idle` |
 | `ac_n_iron` | 乌萨斯齐心团 | unfolded `group_bg/char` portrait, file `sprites/char_2.webp` (127×157). `sprites/char.webp` is a different texture that shares the name |
-| `ac_s_closur` | “全能的”可露希尔 | UI Spine `ac_s_closur_spine`. A voice line plays the `skinVoiceAnimDict` clip, then idle. The board trap `trap_2000_acclsr` is not this portrait |
+| `ac_s_closur` | “全能的”可露希尔 | UI Spine `ac_s_closur_spine`. A voice line plays the `skinVoiceAnimDict` clip, then idle. The board trap `trap_2000_acclsr` is not this portrait: it is the TV on the board ([below](#the-board-trap-棋盘装置-37456)); 效果预览 draws its picture `sprites/special_desc_trap.webp` |
 
 ### 可露希尔 is imported, not built in (§37.232)
 
-The maintainer's decision of 2026-11-15 (「可露希尔主题可以支持单独导入吗，不想直接内置」): the full, update and asset zips leave out `themes/ac_s_closur` and its sprites in `ui/outer` (the skin preview, its background, the card thumbnail and nine stickers, which the client never draws), with their entries in the shipped `data/local-assets.json` (`tools/package.mjs` `HELD_THEME_GROUPS` / `HELD_THEME_ENTRIES`). A server of the packages therefore lists no 可露希尔 card. `node tools/package.mjs --theme-packs` writes the extracted group as `Stronghold-Protocol-v<version>-theme-ac_s_closur.zip` (every file the importer keeps, `layout.json` left out, and a Chinese / English `README.txt`); the maintainer offers it for download beside the asset pack, not as a release asset. A server that extracted the group from its own client still serves it as before.
+The maintainer's decision of 2026-11-15 (「可露希尔主题可以支持单独导入吗，不想直接内置」): the full, update and asset zips leave out `themes/ac_s_closur` and its sprites in `ui/outer` (the skin preview, its background, the card thumbnail and nine stickers, which the client never draws), with their entries in the shipped `data/local-assets.json` (`tools/package.mjs` `HELD_THEME_GROUPS` / `HELD_THEME_ENTRIES`). A server of the packages therefore lists no 可露希尔 card. `node tools/package.mjs --theme-packs` writes the extracted group as `Stronghold-Protocol-v<version>-theme-ac_s_closur.zip` (every file the importer keeps — the Japanese dub under `voice/jp/` included —, `layout.json` left out, and a Chinese / English `README.txt`); the maintainer offers it for download beside the asset pack, not as a release asset. A server that extracted the group from its own client still serves it as before.
 
-设置 → 界面主题 → 导入主题包 (or 导入文件夹) takes that zip. A `theme.json` whose `id` is an official one is an official pack: `theme.json` is checked as an installed pack's is (only the files it names); every other file of type png, jpg, webp, ogg, mp3, json, atlas or skel is kept as well, because the prefabs name their sprites; anything else (the README) is listed as ignored. [ASSUMED] Limits: 1000 files, 64 MB, 8 MB for one JSON / atlas / skeleton, images and audio as above (`OFFICIAL_PACK_LIMITS`). A `prefabs.json` that is not `spPrefabs` 1 is refused and the pack keeps the hand-made HUD. The import is refused (「这台服务器已经带有这个官方主题」) when this server lists the group itself.
+The shop-documents job is opt-in (§37.240): a plain extraction writes no theme group at all — the theme pack comes from `--only theme`, which writes it alone (`theme.json`, `layout.json`, sprites, voice, spine, `prefabs.json`), and the shop documents from `--only shopdocs`, which adds `card.json` / `shop.json` with its warn-only enrichment (`tools/local-extract/SHOPDOCS.md` is the producer's provenance). Each run registers its own output, so `--only theme` leaves `card.json` / `shop.json` out of the group even when the files are on disk; a group without them gets the DOM shop. A maintainer building the 可露希尔 pack — or a server that extracted the group itself — runs `tools/local-extract/extract.py --only shopdocs` (with `--themes` pointing at the client's AssetBundle roots and `--game` at the install, which the enrichment reads for `Arknights_Data`; without it the enrichment only warns and the base documents stay) into the local extraction (`--out public/assets/local --manifest data/local-assets.json`) **before** `node tools/package.mjs --theme-packs`, because the pack copies the files the manifest lists under that group. A pack whose group lacks the two documents keeps the DOM shop: run the job, rebuild the zip and import it again — the same `id` replaces the stored pack — or delete it and import the new zip. `--theme-packs` checks this before it writes anything: a held group without `prefabs.json` / `card.json` / `shop.json` is a plan problem and no zip is built (§37.367).
+
+设置 → 界面主题 → 导入主题包 (or 导入文件夹) takes that zip, as does 导入主题包 under the list of the 更换主题 screen (zip only, §37.407). A `theme.json` whose `id` is an official one is an official pack: `theme.json` is checked as an installed pack's is (only the files it names); every other file of type png, jpg, webp, ogg, mp3, json, atlas or skel is kept as well, because the prefabs name their sprites; anything else (the README) is listed as ignored. [ASSUMED] Limits: 1000 files, 64 MB, 8 MB for one JSON / atlas / skeleton, images and audio as above (`OFFICIAL_PACK_LIMITS`). A `prefabs.json` that is not `spPrefabs` 1 is refused and the pack keeps the hand-made HUD. The import is refused (「这台服务器已经带有这个官方主题」) when this server lists the group itself.
 
 The pack is stored like any imported pack (IndexedDB `sp-ui-themes`) and does not count toward the 8. Its card is the official one (title, 「官方」 mark and line of the row above) with a 删除 button. Every stored file becomes a blob URL and the group is laid over the local manifest the screens read (`data.get('local')`, `ui/settings.js`; a group the server serves wins), so the prefab HUD, the 规程 card faces, the banners and the shop chrome find their sprites as they do for an installed pack. `shared/uiTheme.js` `officialAssetUrl` accepts a `blob:` URL for such a group only, and `ui/prefab/view.js` reads its `prefabs.json` already parsed (the page's connect-src is 'self': a blob is not fetched). The funds-card character and the window of the 联防 / result banners are its Spine, built from the bytes. A replaced or deleted pack's blob URLs are revoked two seconds later, once the page has moved on.
 
 No `character` leaves the 盟约 funds box as it is today. With one, the 盟约 funds column keeps the cards' height: `contain: size` keeps its content from sizing the shop row, and the portrait shrinks into the room the money and 收起 leave (about 102×50 at 1600×900; §37.233 — the row used to grow and leave an empty band under the cards). On a 规程 match with no selected character, the card uses ac_n_initial's shop-up spine `trap_1096_acshopup` (idle `Idle`) when that group is installed. The portrait does not take taps (收起 stays the button). 规程 bond discs sit under the middle of the top bar (`.gm--reg .gm__bonds`).
+
+## The board trap (棋盘装置, §37.456)
+
+An official skin's `skinTrapId` (activity_table `skinDataDict`) is a token that stands on the board while the skin is
+on. Only “全能的”可露希尔 has one: `trap_2000_acclsr`, a small TV (`render/vfx/boardTrap.js`).
+
+- **Files.** `extract.py --only shopdocs/<id>` exports it with the FX extractor's prefab exporter into the theme's own group:
+  `trap/trap.json` (format `sp-board-trap` 1: the prefab, its meshes and textures, the two facing groups with their
+  Animator node and clip indices, the AnimatorController's first layer as `machine`), `trap/prefabs/`, `trap/mesh/`,
+  `trap/tex/` (FX format, [design/vfx-format.md](design/vfx-format.md)). A plain `--only theme` run does not (its CAB index
+  does not reach the hot-update model bundle). The files belong to the theme: never in the shared fx store, the repository
+  or the full / update / asset zips (`HELD_THEME_GROUPS`); `--theme-packs` carries them, and an imported official pack keeps
+  them like its other json / webp files.
+- **Where.** On the player's own board: the platform left of the field, in the second road row (row 11 of the composed
+  stage), two tiles left of the field's end — the owner's screenshots of two 规程 maps, 2026-12-04. On a 规程 arena only the
+  player block (`sub_01`) has it [ASSUMED]; a boss field, the 联防 board and the pens do not. The `left` facing group (the
+  screen towards the camera); `right` is its mirror.
+- **Motion.** The official state machine on the real clock: `begin` once, then `rest_loop` in preparation and
+  `battle_begin` → `battle_loop` in battle (three floating CLOSURE windows). A tap on its tile plays `rest_click` /
+  `battle_click`; a round without life lost plays `rest_cheer` / `battle_cheer` [ASSUMED]; `rest_long` every 12 s of rest
+  [ASSUMED]. The phases' loops have no official transition between them: the client switches [ASSUMED].
+- **Settings.** It follows 「官方特效」 (off = no TV) and needs the 3D board. A custom pack has no board trap.
+
+## The canvas shop (official packs, §37.240)
+
+The regulation shop has two renderers: the DOM shop bar (every pack that is not canvas-capable) and a canvas painted
+from the theme's own prefabs. The canvas mounts only for an **official** theme whose installed group (`themes/<id>` in
+`data/local-assets.json`) carries all three documents — `prefabs.json`, `card.json` and `shop.json`. There is no flag:
+the group either has them or it does not, and a theme without them keeps the DOM bar. 可露希尔 is the pack that carries
+them; 卫戍协议终端（官方贴图）and 乌萨斯齐心团 have `prefabs.json` / `card.json` only. An imported official pack works
+the same way: the importer keeps every png / jpg / webp / ogg / mp3 / json / atlas / skel file of the zip (above), so
+one built after `--only shopdocs` carries all three documents, and they are read from the bytes the import already
+stored, because the page cannot fetch a `blob:` (the CSP's `connect-src` is `'self'`). The pack's colours
+(`theme.json`'s `colors`) feed the card model, as the DOM cards' do.
+
+`theme.json` has no field for these documents, so a third-party pack keeps the
+DOM bar, and dropping a `shop.json` into a custom pack mounts nothing (the importer keeps only the files `theme.json`
+names, and the gate resolves only the three official ids).
+A pack that wants to approach the official shop look writes the same slots and colours as the sections above.
+A seat that may not buy still draws the canvas: its cards take the prefab's `disable_matte` and `aria-disabled`, and
+a tap opens the detail (the panel is not folded into `state_disable`).
+
+Fonts are not part of a theme pack at all. The canvas declares `@font-face` from the host's `data/local-assets.json`
+`fonts` group, which comes from the local-client extraction (`tools/local-extract/fonts.py`) into
+`public/assets/local/fonts/`. That group is optional like `ui/cursor` (§37.240): a full extraction attempts the font job, a
+missing install or a face whose bytes fail the pinned SHA-256 only warns, and an absent group is not a stale extraction;
+`--only font` runs that job alone, and [ASSETS.md](ASSETS.md) has the job's rules. Those faces are not distributed: the
+directory is git-ignored and in no package (`tools/package.mjs` `FONT_ART_PREFIX` / `withoutHeldFonts`), so a host built
+from a package serves no local face but is not reported as an incomplete extraction, and the canvas falls back to the
+system stack. A face that is missing or fails to load falls back to the existing font stack; it never blocks the theme,
+the shop or the match. `tools/local-extract/FONT-PROVENANCE.md` is the provenance and records why.
 
 ## 规程 HUD from the official prefabs
 
@@ -205,7 +363,9 @@ theme or an older local pack without that prefab keeps the CSS card fallback.
 `frame_lv1_obj`, `frame_lv2_obj`, `frame_lv3_obj` and `chess_level_5/6_obj`. RectTransform values go through
 `ui/prefab/layout.js`; the card size, price anchor, tier box, name, profession mark, bonds, item watermark and item icon
 follow the prefab coordinates for that theme. The operator card shows the profession mark and name, then vertical bonds;
-it does not show the sub-profession. An item card shows its watermark, icon and name; its effect stays in the detail panel.
+it does not show the sub-profession. Its portrait is the shop owner's outfit picture when one is chosen, else the
+operator's own (§37.240: the canvas card reads the same `ownerSkin` selection as the DOM card's `OperatorImage`). An item
+card shows its watermark, icon and name; its effect stays in the detail panel.
 可露希尔's card has a `bkg` Image under the frame (155×187 centred on the 157×207 card) whose sprite the game sets at run time; [ASSUMED] it is drawn as its colour, white (`--scard-under*`, `cardBacking`, §37.235), so the frame's cut corner and side margins are light as in the official preview, not our dark green card fill. ac_n_initial's `bkg` is the sprite `bg_black` (155×187, the official dark card with fine lines), drawn as it is under its
 hollow frame (§37.237; §37.235 took only its white colour and painted the 卫戍协议终端 cards white). 乌萨斯齐心团 has no `bkg`
 and keeps the dark face. The backing belongs to the official theme's own look: it is drawn only while that theme is the
@@ -263,6 +423,13 @@ cards. Other small tier chips keep the shared Roman numeral.
   (`sp.pref.settings.themeMotion`, default on; only `false` turns it off), or the system's reduce-motion, draws them still.
 - The ready button sits on the countdown where both roots meet ([ASSUMED] one holder point: 可露希尔's button over the
   lower TV, 乌萨斯齐心团's under the tubes, as both previews show).
+- The strategy column (`.gm__effects`: the band command a 规程 strategy is dragged or clicked from, and the effect icons)
+  starts .3rem under that cluster: `ui/prefab/hud.js countdownFoot` is the countdown's frame at its normal status or the
+  ready face with the 已就绪 line under it, whichever is lower (可露希尔 2.95rem, 乌萨斯齐心团 2.32rem), and
+  `screens/game.js` hands it to the HUD as `--gm-cd-foot`; the hand-made clock keeps the column at 2.4rem. The combat DP
+  counter (`.dpbox`, mid-height on the right edge) moves down as far, so as many rows stay clear of it. A fixed 2.4rem
+  put 可露希尔's ready face (z-index 3) over the command and the first icon (community report). [ASSUMED] the last seconds'
+  light of 乌萨斯齐心团 (`light_last`, a glow that fades out long before its box ends) does not move the column.
 - Not drawn: particle systems (UIParticle), sprite-less Images with a shader material of their own (wireline glows,
   dissolves, flows), external sprites. [ASSUMED] `ready_continue` is the countdown once the own seat is ready;
   `root_sp`'s hand (a pointer under the TV) stays hidden, as in the previews; tween ease ids are DOTween's; the 1 % of
@@ -278,18 +445,39 @@ cards. Other small tier chips keep the shared Roman numeral.
   textures that are not sprites are exported as `sprites/tex_<name>.webp` (prefabs.json `textures`).
 - Banners (`ui/prefab/banners.js`): the round start (`banner/round_start`: the round rolls over, 获得 N, the 剩余 N 回合
   tag; its out clip is fitted into the plate's 0.28 s fold so it still leaves inside 回合开始), the round result
-  (`banner/round_result`: 全员无伤！ / 生命值减少 −N / 作战结束), the 联防 plate (`banner/help_battle`) and 轮到你选
+  (`banner/round_result`: 完美作战！ / 生命值减少 −N / 作战结束), the 联防 plate (`banner/help_battle`) and 轮到你选
   (`banner/effect_choose_self_select`, when the team 机变 pick reaches the seat). Each is laid out at its show clip's
   peak and plays its clips; 可露希尔's window shows the theme's UI Spine (idle). 乌萨斯齐心团's 机变 countdown is its
   `panel_countdown_effect_choose`. The 规程 bond discs wear the pack's `bg_active` / `bg_inactive` rings.
-- Not drawn yet: `game_start` (the 协议启动！ screen stays), `playeravatar/panel_win_streak` and `panel_boss_damage`
-  (完美连胜 and the leader-damage ranking are not tracked by this server), particle systems.
+- Not drawn in a match: `game_start` (the 协议启动！ screen stays; the theme screen's 效果预览 plays it, below), particle
+  systems. The avatar prefabs `playeravatar/panel_win_streak` and `panel_boss_damage` are the team panel's 完美连胜 / 领袖伤害
+  badges (§37.148, `ui/avatarBadges.js`).
 - `/dev/prefab-lab.html?theme=ac_s_closur&sample=1` draws every prefab of a pack with a status picker.
+
+## The theme screen (更换主题, §37.404)
+
+The lobby's bottom-left 更换主题 (规程 and every 盟约 version, outside 设置「经典界面」, §37.406) and 设置 → 界面主题's 更换主题 open the official theme screen
+(`screens/themeScreen.js`): the installed themes as their thumbnails (`thumb.webp`), the chosen one's `preview.webp`, its name and
+description, 卫戍语音 for a theme with voice lines, 效果预览, and 设置主题, which applies the theme as 使用 does
+(`uiTheme.js applyThemeChoice`). A pack needs nothing new for it:
+- **效果预览** plays an official pack's own prefabs and clips on the official board, with the match's renderer, in the scenes
+  of the bundle's `effect_preview_config` (the extractor keeps it as layout.json `effectPreview`; the client copies its values,
+  `ui/themeScreenModel.js EFFECT_SCENES`): `banner/game_start`, `banner/round_start`, `banner/round_result`,
+  `banner/help_battle`, `banner/effect_choose_self_select` with the countdown, `group_hud`'s states and the avatar badges. Only
+  the effects whose prefab and clip the pack has are offered. A custom pack shows its `banners` pictures, one per key below.
+  An official pack with `sprites/special_desc_trap.webp` (可露希尔's bundle only: its `arts/effectpreview` picture of the shop
+  trap, the TV and the floating card) has it on the board where the official preview puts it, above the board and under the
+  HUD and the banners (`themeScreenModel.js PREVIEW_TRAP_BOX`).
+- **卫戍语音** lists the pack's `voice` lines in the trigger order of the Voice table below, named after the official
+  `skinSoundPreviewDict` (模拟开始1–3, 完美作战1–2, … 冻结: one title per trigger, numbered when a title has several lines), in
+  the player's 语音语言 ([Dubs](#dubs-语音语言)), and plays one at the voice volume. The thumbnail, preview and background pictures of an official pack come from its group
+  (`thumb.webp`, `preview.webp`, `background.webp`); a custom pack's `thumbnail` and `preview`.
 
 ## Banners
 
 `skinEffectPreviewDict`: 9 模拟开始, 4 休整, 5 完美作战, 1 联防, 2 机变, 3 作战结束, 7 完美连胜, 6 最终攻势,
-8 领袖伤害. The picture replaces the plate's art. The words stay ours. `perfectStreak` is accepted and unused.
+8 领袖伤害 (the theme screen's 效果预览 buttons, in that order). The picture replaces the plate's art. The words stay ours.
+`perfectStreak` is accepted and unused in a match.
 A `{ "src", "slice" }` banner is a 9-slice on that same plate (no `fill`). A plain path still stretches.
 
 | Key | Plate |
@@ -299,7 +487,7 @@ A `{ "src", "slice" }` banner is a 9-slice on that same plate (no `fill`). A pla
 | `effectChoose` | accepted but not drawn: the 机变 has no central phase banner (the turn cue is 「轮到你选」) |
 | `coop` | the 联防 plate |
 | `battleEnd` | the round result box |
-| `perfect` | the same box when the tone is mint (全员无伤). If the pack has no `perfect`, `battleEnd` stays |
+| `perfect` | the same box when the tone is mint (完美作战). If the pack has no `perfect`, `battleEnd` stays |
 | `finalAssault` | the 最终攻势 plate |
 | `bossDamage` | the boss capsule |
 
@@ -330,6 +518,25 @@ line and anything else, including a missing tier, is the low line. One buy, one 
 [ASSUMED] Opening the page already in 休整期 does not speak (a reconnect, or the dev mock). The first 休整期 of
 the run, before any fight, is silent. LP is compared with the value from when the fight phase opened, because the
 loss is applied at settlement, between that phase and the next prep.
+
+### Dubs (语音语言)
+
+A theme speaks in the player's 设置 → 声音 → 语音语言 (`settings.voiceLang`, the operators' choice): a trigger plays the
+pack's `voiceLangs[<lang>]` lines when that dub has the trigger, else its `voice` lines (Chinese) — the operators' rule
+for a missing dub (`public/js/voicePrefs.js voiceLangFor`); 中文 always plays `voice`. A per-operator choice (此干员语音)
+does not apply to the theme. The theme screen's 卫戍语音 lists the lines in the same dub (`shared/uiTheme.js`
+`themeVoiceLines` / `themeVoiceIn`). The dub keeps the Chinese clip names, so a character's `anims.voice` maps both.
+
+The official client keeps a theme's dubs as it keeps the operators' (`audio/sound_beta_2/voice_cn|voice|voice_en|voice_kr/<id>.ab`,
+Japanese in `voice/`), and `skinDataDict.voicePackType` says how many it has: `ac_n_initial` `NONE` (no voice),
+`ac_n_iron` `SINGLE` (one pack, the theme's sound-effect bundle `audio/autochess_skin_se/ac_n_iron.ab`: 19 Chinese
+lines, played whatever the language), `ac_s_closur` `MULTI` (`voice_cn/` and `voice/`: 19 lines each in Chinese and
+Japanese; the client's resource list of 2026-11-13 has no English, Korean or other dub of any theme). The extractor
+writes the Chinese lines to `voice/` and each other dub to `voice/<dub>/` with the same file names, listed in
+theme.json `voiceLangs` (`tools/local-extract/autochess_themes.py` `VOICE_DUBS`). An official pack whose theme.json
+has no `voiceLangs` — the installed groups of 0.4.x and the 可露希尔 packs of 0.4.0 / 0.4.1, which already carry
+`voice/jp/` — speaks the `voice/<dub>/<file>` files it has beside each `voice/<file>` line (`derivedVoiceLangs`; the
+imported pack's stored files, or the group's listed entries — a URL is never guessed), so those packs need no rebuild.
 
 ## Match cue ownership
 

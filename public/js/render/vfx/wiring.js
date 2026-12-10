@@ -48,6 +48,9 @@ import { GROUND_SPAWNS } from './effect.js';
 import { SkillFx, fitsAttack, pickGroup, formMode } from './skillfx.js';
 import { TalentFx } from './talentfx.js';
 import { FunnelFx } from './funnelfx.js';
+import { OrbitFx } from './orbitfx.js';
+import { BounceFx } from './bouncefx.js';
+import { RadianFx } from './radianfx.js';
 import { YuWall, YU_WALL_SOURCE } from './yuwall.js';
 import { formModes } from './talents.js';
 import { shotOf } from './skills.js';
@@ -98,6 +101,12 @@ const RANDOM = /Random/;
 const FUNNEL = /Funnel/;
 /** A selectable group's sub-ability for a unit that blocks (its node 'Blocked…': BlockedMeleeAttack, BlockedRangedAttack). */
 const BLOCKED_NODE = /(?:^|\/)Blocked[A-Z]\w*$/;
+/**
+ * Sub-abilities (by projectile) whose trigger needs a state this mode never grants: 自制投石机's 入戏 shot (Attack/Special,
+ * ParacurveMovementWithRandomLocation; sim content/enemies/special.js catapultInPlay — no table grants 入戏). A trigger
+ * group passes over them, so the catapult's attack is its Normal ability (projectile_enemy_mnctpt, lockon_1).
+ */
+const NEVER_TRIGGERED = new Set(['projectile_enemy_mnctpt_offset']);
 /**
  * A mode name's facing variant (index.json modes: 'S2[Down]', 'S3[D]', 'S2+[DOWN]', 灰毫's 'S2(U)' / 'S2(D)' /
  * 'S2(LR)', 号角's 'S3(D)'): [1] the base name, [2] / [3] the facing.
@@ -174,7 +183,9 @@ export function pickAttacks(a, kind, seed = 0, depth = 0, nth = 0, mem = null) {
     return [a, ...(main ? [main, ...subs.filter((x) => x !== main)] : subs).flatMap(next)];
   }
   const burst = Number.isInteger(sel?.burst) ? subs[sel.burst] : null;
-  const cand = burst && subs.length > 1 ? subs.filter((x) => x !== burst) : subs;
+  const live = subs.filter((x) => !NEVER_TRIGGERED.has(lc(x.projectileKey)));
+  const armed = live.length ? live : subs;
+  const cand = burst && armed.length > 1 ? armed.filter((x) => x !== burst) : armed;
   const fit = cand.filter((x) => abilityFits(x, kind));
   const held = fit.filter((x) => BLOCKED_NODE.test(x.node || ''));
   const free = fit.filter((x) => !BLOCKED_NODE.test(x.node || ''));
@@ -190,6 +201,46 @@ export function pickAttacks(a, kind, seed = 0, depth = 0, nth = 0, mem = null) {
     }
   } else if (method === 'loop' || method === 'sequential') i = nth % pool.length;
   return [a, ...next(pool[i])];
+}
+
+/**
+ * Whether a mode's attack or combat draws anything `_attackSet` would select: a projectile, or a
+ * cast / hit / castTarget / inputTarget row with an effect or a facing slot. Walks a group's
+ * children the same way `pickAttacks` does (a parallel group, 镭射塔 S3). Does not apply `_rowOk`
+ * (that needs a live view). Attach rows are not counted: the skill plan reads those itself.
+ * @param {any} mode an index mode
+ */
+export function modeAttackDraws(mode) {
+  if (!mode || typeof mode !== 'object') return false;
+  const kinds = [
+    { heal: false, ranged: false, blocked: false },
+    { heal: false, ranged: true, blocked: false },
+    { heal: true, ranged: false, blocked: false },
+    { heal: false, ranged: true, blocked: true },
+    { heal: false, ranged: false, blocked: true },
+  ];
+  const seen = new Set();
+  const rowDraws = (row) => {
+    if (!row || typeof row !== 'object') return false;
+    if ((row.effects || []).some((k) => typeof k === 'string' && k)) return true;
+    if ((row.slots || []).some((k) => typeof k === 'string' && k)) return true;
+    return false;
+  };
+  for (const key of ['attack', 'combat']) {
+    const root = mode[key];
+    if (!root) continue;
+    for (const kind of kinds) {
+      for (const a of pickAttacks(root, kind)) {
+        if (!a || seen.has(a)) continue;
+        seen.add(a);
+        if (typeof a.projectileKey === 'string' && a.projectileKey) return true;
+        for (const field of ['cast', 'hit', 'castTarget', 'inputTarget']) {
+          if ((a[field] || []).some(rowDraws)) return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -250,6 +301,9 @@ export class FxWiring {
     this.talents = new TalentFx(this);
     this.funnels = new FunnelFx(this);
     this.cannons = new CannonFx(this);
+    this.orbits = new OrbitFx(this);     // 魔王's RotateAround 微尘 (render/vfx/orbitfx.js)
+    this.bounces = new BounceFx(this);   // 真言 S3's BouncedAdvancedMovement (render/vfx/bouncefx.js)
+    this.radian = new RadianFx(this);    // 赛柯's strike / volley (render/vfx/radianfx.js)
   }
 
   get index() { return this.idx; }
@@ -801,7 +855,7 @@ export class FxWiring {
           // a MultiHit emitter's own rows without a group give way to its groups unless it keeps them (none in this client)
         } else set.hit.push(r);
       }
-      if (!set.projectileKey && lc(x.projectileKey)) { set.projectileKey = lc(x.projectileKey); set.shot = shotOf(x, this.idx.projectiles); set.shotClass = x.class || null; }
+      if (!set.projectileKey && lc(x.projectileKey)) { set.projectileKey = lc(x.projectileKey); set.shot = this._bbShot(src, a, shotOf(x, this.idx.projectiles)); set.shotClass = x.class || null; }
     }
     return set;
   }
@@ -988,6 +1042,28 @@ export class FxWiring {
     const sp = Number(proj?.movement?.speed);
     const speed = sp > 0 ? sp : this.opts.speed ? this.opts.speed('arrow') : 12;
     return Math.max(0.04, Math.min(1.5, Math.hypot(tgt.x - src.x, tgt.y - src.y) / speed));
+  }
+
+  /**
+   * An enemy's attack blackboard over the follow-up shots its index records (round 92, DESIGN §37.391):
+   * `<ability>.attack@times` shots in all, `<ability>.attack@hit_interval` s apart, the ability named by its node's last
+   * part ('…/Body/Attack' → 'Attack'). 自制投石机's MultiRangedAttack records one extra shot with no delay
+   * (`additionalTimes` 1, `triggerDelta` 0), which drew two stones at once; its talent blackboard (data/enemies.json
+   * `talents.bb`) says 3 stones 0.3 s apart, as the sim's volley lands them (content/enemies/special.js catapultVolley)
+   * [ASSUMED: the ability reads its blackboard at run time]. Both keys are needed; no other enemy of the data has them.
+   */
+  _bbShot(src, group, shot) {
+    if (!shot || !src?.isEnemy || !src.info) return shot;
+    let rec;
+    try { rec = typeof this.opts.record === 'function' ? this.opts.record(src.info) || null : null; } catch { rec = null; }
+    const bb = rec?.talents?.bb;
+    const name = String(group?.node || '').split('/').pop();
+    if (!bb || !name) return shot;
+    const n = Math.floor(Number(bb[`${name}.attack@times`])), d = Number(bb[`${name}.attack@hit_interval`]);
+    if (!(n >= 2) || !(d > 0)) return shot;
+    const times = Math.min(12, n - 1);
+    const additional = shot.additional.length ? Array.from({ length: times }, (_, i) => shot.additional[Math.min(i, shot.additional.length - 1)]) : [];
+    return { ...shot, times, delta: Math.min(2, d), additional };
   }
 
   /** The MountPointType a shot leaves from (a mount group's point in turn or at random by attack count), or null (muzzle). */
@@ -1287,7 +1363,8 @@ export class FxWiring {
     const go = () => {
       const now = this.ofx.time;
       if (tgt && !tgt.destroyed) {
-        for (const k of proj.onHit || []) this.playOn(k, tgt, {});
+        // a binding that plays this onHit from the kit's own fx (claimHit: 斩业星熊 S2) does not play it again here
+        for (const k of proj.onHit || []) if (!this.skills.ownsHit(src, k)) this.playOn(k, tgt, {});
         if (rows) {
           const own = new Set((proj.onHit || []).map(lc));
           for (const h of rows) if (!own.has(lc(h.k))) this.playOn(h.k, tgt, { flipFrom: src || undefined, toward: h.along && src ? beyond(src, tgt) : undefined });
@@ -1297,8 +1374,9 @@ export class FxWiring {
         if ((proj.onHit || []).some((k) => /heal/.test(k))) this.healed.set(id, now);
       }
       // a skill binding places these where the kit's area fx says, for the area's time (SkillFx.bindsReached: 锡人's
-      // flask, 波登可's spores …) — not a second copy at the flight's end (0.3.1)
-      if (src && this.skills.bindsReached(src, proj)) return;
+      // flask, 波登可's spores …) — not a second copy at the flight's end (0.3.1). `arrive` keys were withheld at the
+      // throw and start here (Miss.Christine's range); onHit above already played.
+      if (src && this.skills.bindsReached(src, proj)) { this.skills.landArrived(src, proj); return; }
       for (const k of proj.onReached || []) {
         const kk = lc(k);
         if (kk && this.ofx.lib.has(kk)) this.ofx.spawn(kk, { pos: at.slice(), groundZ: at[2] }, {});
@@ -1517,6 +1595,8 @@ export class FxWiring {
     this.talents.release(v);
     this.funnels.release(v);
     this.cannons.release(v);
+    this.orbits.release(v);
+    this.bounces.release(v);
   }
 
   /** b.ev ['skill', id, on] (SkillFx.skill): true when the official layer shows the skill (no procedural burst / aura). */
@@ -1543,6 +1623,7 @@ export class FxWiring {
     this.skills.sync(actors);
     this.talents.sync(actors);
     this.funnels.sync(actors);
+    this.orbits.sync(actors);
   }
 
   /**
@@ -1552,6 +1633,8 @@ export class FxWiring {
    */
   simFx(kind, x, y, extra) {
     if (!this.idx) return false;
+    if (this.bounces.simFx(kind, x, y, extra)) return true;
+    if (this.radian.simFx(kind, x, y, extra)) return true;
     if (this.cannons.simFx(kind, x, y, extra)) return true;
     const t = this.talents.fx(kind, extra, x, y);
     // the floating units stand for the kit's 'drone' / 'drones' / 'droneLock' / 'overload' (render/vfx/funnelfx.js)
@@ -1620,6 +1703,9 @@ export class FxWiring {
     this.talents.clear();
     this.funnels.clear();
     this.cannons.clear();
+    this.orbits.clear();
+    this.bounces.clear();
+    this.radian.clear();
     this.forms.clear();
     this.lastTargets.clear();
     this.picks.clear();

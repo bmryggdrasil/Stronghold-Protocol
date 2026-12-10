@@ -582,9 +582,10 @@ export const C2S = {
   // 自选编队 (0.2.0 DIY): the player's DIY slot picks; stored per session / seat like room.ownership (a match takes the
   // picks its seat had when it started; during a match they are stored for the next one: ROOM_STARTED)
   'room.diy': { picks: isDiyPicks },
-  // spectator seats (remake feature, community report #26; MAX_SPECTATORS): take one of a co-op room's spectator seats —
-  // in its lobby or while its match runs — never a player seat; the host frees one by playerId (the spectator gets
-  // room.closed { reason: 'kicked' }). room.leave / g.leave leave a spectator seat like a player seat.
+  // spectator seats (remake feature, community report #26): take one of a co-op room's spectator seats — in its lobby
+  // or while its match runs — never a player seat. The count is the server's maxSpectators: SP_MAX_SPECTATORS sets 1 to
+  // SPECTATOR_SEATS_CAP (8); welcome and room.state carry it only when it is not the default MAX_SPECTATORS (2). The host frees one by playerId
+  // (the spectator gets room.closed { reason: 'kicked' }). room.leave / g.leave leave a spectator seat like a player seat.
   'room.spectate': { $optional: ['testAck'], testAck: (v) => v === true, code: (v) => isStr(v, ROOM_CODE_LEN + 2) && /^[A-Za-z0-9]+$/.test(v) },
   'room.removeSpectator': { playerId: isId },
   // the room's plugins (DESIGN §32, P1a; host, before the match — like a difficulty change it un-readies the others):
@@ -715,8 +716,9 @@ export const S2C = [
   'm.layer',
   // m.unitStats { seq, round, units: [unitStatsEntry] } — the answer to g.unitStats (the requester only)
   'm.unitStats',
-  // m.peek { seq, ops: { [playerId]: [{ id, golden? }] } } —— g.peek 的应答（只发给请求者）：除自己外所有座位的
-  // 干员名单，形状同 m.private boardOps。m.peek { seq, seat, ops } 替换单个座位。
+  // m.peek { seq, ops: { [playerId]: [{ id, golden?, eq? }] } } —— g.peek 的应答（只发给请求者）：除自己外所有座位的
+  // 干员名单，形状同 m.private boardOps（eq：身上装备按顺序的种类标记，0 普通 / 1 二合一进阶，不含装备 id）。
+  // m.peek { seq, seat, ops } 替换单个座位。
   'm.peek',
   // client-side combat (DESIGN §14): b.start { battleId, fieldId, kind, spec, authoritative, startAt, serverNow, elapsed,
   // speed, watch? } · b.pool { hp, max, teamLp, acked: { [fieldId]: cumulative boss damage counted } } ·

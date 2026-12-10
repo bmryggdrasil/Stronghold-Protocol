@@ -76,7 +76,7 @@ function entry(path, text) {
 test('a good pack keeps colours, tokens, images, banners and voice', () => {
   const report = assess({
     thumbnail: 'thumb.png',
-    colors: { skinLightColor: '#00FFC4', garrisonIconColor2: '#FFFFFF33', noSuch: '#fff' },
+    colors: { skinLightColor: '#00FFC4', garrisonIconColor2: '#FFFFFF33', garrisonIconColor3: '#96E1EA', noSuch: '#fff' },
     tokens: { '--mint-400': '#112233', '--not-a-token': 'red' },
     images: {
       shop_main: 'ui/shop.png',
@@ -102,7 +102,11 @@ test('a good pack keeps colours, tokens, images, banners and voice', () => {
   ]);
   assert.equal(report.ok, true);
   assert.equal(report.colors.skinLightColor, '#00FFC4');
-  assert.equal(report.colors.garrisonIconColor2, undefined);
+  // garrison 2/3 have no CSS variable but the canvas card renderer needs them in the pack.
+  assert.equal(report.colors.garrisonIconColor2, '#FFFFFF33');
+  assert.equal(report.colors.garrisonIconColor3, '#96E1EA');
+  assert.ok(!report.used.colors.includes('garrisonIconColor2'), 'still no CSS variable');
+  assert.ok(!report.used.colors.includes('garrisonIconColor3'), 'still no CSS variable');
   assert.deepEqual(report.tokens, { '--mint-400': '#112233' });
   assert.deepEqual(report.images.shop_main, { path: 'ui/shop.png', slice: null });
   assert.deepEqual(report.images.prep_ready.slice, [12, 24, 12, 24]);
@@ -110,7 +114,9 @@ test('a good pack keeps colours, tokens, images, banners and voice', () => {
   assert.equal(report.banners.perfectStreak, undefined);
   assert.deepEqual(report.voice.AUTOCHESS_GAME_START, ['v/a.ogg', 'v/b.ogg']);
   assert.ok(report.used.images.includes('thumbnail'));
-  assert.ok(report.unused.colors.includes('garrisonIconColor2'));
+  // garrison 2/3 are painted by the canvas card, not by ui-theme.css: kept in the pack, never reported unused.
+  assert.ok(!report.unused.colors.includes('garrisonIconColor2'));
+  assert.ok(!report.unused.colors.includes('garrisonIconColor3'));
   assert.ok(report.unused.colors.includes('noSuch'));
   assert.ok(report.unused.images.includes('win_streak'));
   assert.ok(report.unused.banners.includes('perfectStreak'));
@@ -262,7 +268,7 @@ test('the built-in look adds no CSS; a pack writes blob URLs and a default frame
   assert.equal(decl.props['--sp-banner-perfectStreak'], undefined);
   assert.ok(decl.slices.includes('rest'));
   assert.equal(decl.props['--sp-img-help_battle'], undefined);
-  assert.ok(!decl.colors.includes('garrison2'));
+  assert.ok(!decl.colors.includes('garrison2')); // no ui-theme.css custom property
   assert.deepEqual(decl.slots.includes('shop_main') && decl.banners.includes('gameStart'), true);
 
   const props = {};
@@ -300,7 +306,8 @@ test('theme paint rules are gated, and the sheets load after the device sheet', 
   // 卫戍协议终端 pack's ready button / 联防 plate / result box, drawn whole as the game's sliced Images (GitHub #963)
   for (const [, selector, body] of clean.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     if (!/border-image[^;}]*\bfill\b/.test(body)) continue;
-    for (const one of selector.split(',')) assert.match(one.trim(), /::before$|^html\[data-sp-theme="ac_n_initial"\]\[data-sp-slice~="(?:prep_ready|coop|round_result|battleEnd|perfect)"\] /, one.trim());
+    // …and the own avatar frame laid OVER the portrait (§37.455: 可露希尔's ranking frame, its window interior see-through)
+    for (const one of selector.split(',')) assert.match(one.trim(), /::before$|\[data-sp-own-around~="own_avatar_frame"\]\S* \.team \.pavatar::after$|^html\[data-sp-theme="ac_n_initial"\]\[data-sp-slice~="(?:prep_ready|coop|round_result|battleEnd|perfect)"\] /, one.trim());
   }
   // a theme portrait never makes the 盟约 shop row taller than its cards (§37.233: the empty band under them)
   const hasChar = /\.shopbar:not\(\.shopbar--reg\) \.funds\.has-char\s*\{([^{}]*)\}/.exec(clean);

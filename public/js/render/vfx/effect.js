@@ -18,6 +18,7 @@
 //                                                       renderer sorting before them, behindUnits)
 //   fx.linkLines(from, to)                              the game's end points of its LineRenderers (a chain, a rope);
 //                                                       a world-space line draws nothing before (placeholders)
+//   fx.setLinePath(points)                              the same lines as one polyline (谬因 S2); the same array is applied once
 //   fx.done                                             finished and its linger (`_delayToFinish`) over: recycle it
 //
 // Lifecycle (ParticleEffect / ProjectileEffect): the content starts after `_delayToPlay`; a system plays when its node
@@ -271,6 +272,7 @@ export class Effect {
     this.hier = new Uint8Array(n);                     // active in hierarchy this frame
     this.prevHier = new Uint8Array(n);
     this.actAt = new Float32Array(n).fill(-1);         // content time a node became active in hierarchy
+    this.animState = null;                             // node → { clip, start }: playClip's state (a board trap's Animator)
     this.world = Array.from({ length: n }, () => mat4());
     this.forcedOff = new Uint8Array(n);                // hidden for good (_inactiveOnHit / _inactiveOnFinish / LOD)
     this.matOv = new Map();                            // node → { prop: number | number[] } material overrides
@@ -326,6 +328,7 @@ export class Effect {
     const def = this.def, n = def.n;
     this.loc.set(def.base);
     this.act.set(def.activeBase);
+    this.animState = null;
     this.hier.fill(0); this.prevHier.fill(0); this.actAt.fill(-1); this.forcedOff.fill(0);
     this.matOv.clear(); this.rendOv.clear(); this.trails.clear(); this.linePts.clear();
     this.anchor[0] = this.anchor[1] = this.anchor[2] = 0;
@@ -387,6 +390,26 @@ export class Effect {
       p[0][0] = from[0]; p[0][1] = from[1]; p[0][2] = from[2];
       p[1][0] = to[0]; p[1][1] = to[1]; p[1][2] = to[2];
     }
+    this._linePath = null;
+    return this;
+  }
+
+  /**
+   * Replace every LineRenderer's points with one polyline (world space, Unity frame). A two-point rope stays on
+   * linkLines. The same `points` array is applied once; a later call with a new array replaces it. Fewer than two
+   * points leaves the line as it was.
+   */
+  setLinePath(points) {
+    if (!Array.isArray(points) || points.length < 2 || this._linePath === points) return this;
+    const copy = [];
+    for (let k = 0; k < points.length; k++) {
+      const q = points[k];
+      if (!q) return this;
+      copy.push([Number(q[0]) || 0, Number(q[1]) || 0, Number(q[2]) || 0]);
+    }
+    this._linePath = points;
+    const def = this.def;
+    for (let i = 0; i < def.n; i++) if (def.line[i]) this.linePts.set(i, copy);
     return this;
   }
 
@@ -408,6 +431,33 @@ export class Effect {
   }
 
   /** Remove at once. */
+  /**
+   * Switch an Animator / Animation node to clip `clip` (an index into def.clips) from now on, as a state machine does
+   * (render/vfx/boardTrap.js drives 可露希尔's shop trap this way). The clip time restarts at 0; the effect then lives
+   * until stop() like a looping one. Unity's state blend (`m_TransitionDuration`) is not reproduced: the switch is a cut.
+   * @param {number} node @param {number} clip
+   */
+  playClip(node, clip) {
+    if (!this.def.clips[clip]) return false;
+    if (!this.animState) this.animState = new Map();
+    this.animState.set(node, { clip, start: Math.max(0, this.ctime) });
+    return true;
+  }
+
+  /** Seconds the node's current clip has played (playClip's state, else since the node became active), or −1. */
+  clipTime(node) {
+    const st = this.animState?.get(node);
+    if (st) return Math.max(0, this.ctime - st.start);
+    return this.actAt[node] >= 0 ? Math.max(0, this.ctime - this.actAt[node]) : -1;
+  }
+
+  /** Hide a node and everything under it for good (a prefab's unused facing variant). */
+  hideNode(node) {
+    if (node < 0 || node >= this.def.n) return;
+    this.forcedOff[node] = 1;
+    this.act[node] = 0;
+  }
+
   kill() {
     this.state = 'done';
     for (const s of this.sys) if (s) s.clear();
@@ -504,8 +554,9 @@ export class Effect {
     // clips (from their node's activation), behaviours
     for (const a of def.animators) {
       if (!this.hier[a.node]) continue;
-      const c = def.clips[a.clip];
-      if (c) sampleClip(c, ct - Math.max(0, this.actAt[a.node]), this._sink());
+      const st = this.animState?.get(a.node);
+      const c = def.clips[st ? st.clip : a.clip];
+      if (c) sampleClip(c, ct - (st ? st.start : Math.max(0, this.actAt[a.node])), this._sink());
     }
     // a clip may have toggled nodes: recompute activity
     if (def.animators.length) {
@@ -682,6 +733,7 @@ export class Effect {
     if (!busy) for (const [nd, d] of def.fxDelay) if (!this.forcedOff[nd] && ct < d) { busy = true; break; }
     if (!busy && this.state === 'play') {
       for (const a of def.animators) {
+        if (this.animState?.has(a.node)) { busy = true; break; }
         const c = def.clips[a.clip];
         if (!c) continue;
         if (c.loop) { busy = true; break; }

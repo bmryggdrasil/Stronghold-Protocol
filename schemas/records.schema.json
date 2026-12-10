@@ -1329,6 +1329,9 @@
                           "stealthOff": {
                             "type": "boolean"
                           },
+                          "exile": {
+                            "type": "boolean"
+                          },
                           "groundbind": {
                             "type": "boolean"
                           }
@@ -2131,6 +2134,9 @@
                                   "type": "boolean"
                                 },
                                 "stealthOff": {
+                                  "type": "boolean"
+                                },
+                                "exile": {
                                   "type": "boolean"
                                 },
                                 "groundbind": {
@@ -4659,6 +4665,9 @@
                             "stealthOff": {
                               "type": "boolean"
                             },
+                            "exile": {
+                              "type": "boolean"
+                            },
                             "groundbind": {
                               "type": "boolean"
                             }
@@ -5461,6 +5470,9 @@
                                     "type": "boolean"
                                   },
                                   "stealthOff": {
+                                    "type": "boolean"
+                                  },
+                                  "exile": {
                                     "type": "boolean"
                                   },
                                   "groundbind": {
@@ -8003,6 +8015,9 @@
                                 "stealthOff": {
                                   "type": "boolean"
                                 },
+                                "exile": {
+                                  "type": "boolean"
+                                },
                                 "groundbind": {
                                   "type": "boolean"
                                 }
@@ -8805,6 +8820,9 @@
                                         "type": "boolean"
                                       },
                                       "stealthOff": {
+                                        "type": "boolean"
+                                      },
+                                      "exile": {
                                         "type": "boolean"
                                       },
                                       "groundbind": {

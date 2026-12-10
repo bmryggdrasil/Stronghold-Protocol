@@ -9,6 +9,14 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import bundle_paths
+
+
+def local_rel(url):
+    """A manifest URL under /assets/local/ as a path relative to that folder (str.removeprefix is 3.9; this runs on 3.8)."""
+    url = str(url)
+    return url[len('/assets/local/'):] if url.startswith('/assets/local/') else url
+
 
 def publish(source, target):
     target = Path(target)
@@ -38,8 +46,8 @@ def export_audio(ab_root, stage, destination, jobs, log):
         by_bundle.setdefault(job['bundle'], {})[job['clip'].lower()] = job
     # Combat sounds are grouped into enmy_snd_* / player packs, not one bundle per sound. Match exact container paths.
     packed = {job['source'].lower().rsplit('.', 1)[0]: job for job in jobs if job['path'].startswith('audio/sfx/')
-              and not (ab_root / job['bundle']).is_file()}
-    for bundle in sorted((ab_root / 'audio').rglob('*.ab')) if packed else []:
+              and bundle_paths.resolve(ab_root, job['bundle']) is None}
+    for bundle in bundle_paths.rglob_bundles(ab_root / 'audio', '*.ab') if packed else []:
         rel = bundle.relative_to(ab_root).as_posix()
         if '/voice' in rel or '/music/' in rel:
             continue
@@ -54,10 +62,11 @@ def export_audio(ab_root, stage, destination, jobs, log):
         if not packed:
             break
     for rel, wanted in sorted(by_bundle.items()):
-        if not (ab_root / rel).is_file():
+        src = bundle_paths.resolve(ab_root, rel)
+        if src is None:
             continue
         try:
-            env = UnityPy.load(str(ab_root / rel))
+            env = UnityPy.load(str(src))
             for obj in env.objects:
                 if obj.type.name != 'AudioClip':
                     continue
@@ -97,12 +106,12 @@ def export(ab_root, out_root, groups, log, root):
         for cid, char in chars.items():
             for slot in ('avatar', 'avatarE2', 'portrait', 'portraitE2'):
                 if char.get(slot):
-                    src = stage / char[slot].removeprefix('/assets/local/')
+                    src = stage / local_rel(char[slot])
                     kind = 'avatar' if slot.startswith('avatar') else 'portrait'
                     count += publish(src, out_root.parent / 'char' / kind / src.name)
             for face, model in char.get('spine', {}).items():
                 for url in [model['skel'], model['atlas']] + model['textures']:
-                    src = stage / url.removeprefix('/assets/local/')
+                    src = stage / local_rel(url)
                     count += publish(src, out_root.parent / 'spine/op' / cid / face / src.name)
         staged_groups = {}
         export_enemy_spines(ab_root, stage, staged_groups, log, jobs['enemies'])
@@ -116,7 +125,11 @@ def export(ab_root, out_root, groups, log, root):
         for job in jobs['sprites']:
             for pattern in job['bundles']:
                 # Literal Unity bundle names contain brackets (not glob character classes).
-                paths = ab_root.glob(pattern) if '*' in pattern else [ab_root / pattern]
+                if '*' in pattern:
+                    paths = bundle_paths.glob_bundles(ab_root, pattern)
+                else:
+                    found = bundle_paths.resolve(ab_root, pattern)
+                    paths = [found] if found is not None else []
                 for bundle in paths:
                     if bundle.is_file():
                         by_bundle.setdefault(bundle, {})[job['name']] = job

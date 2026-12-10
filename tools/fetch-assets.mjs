@@ -485,6 +485,8 @@ async function main() {
     moduleTypes: all.moduleTypes,
     statsTemplate,
     charModes,
+    // Per version. A season whose versions agree stays audio.seasons[<season>]; a version that differs
+    // (act3autochess@V3_1_1) is its own key. The season key keeps the earlier registry version.
     seasonMusic: seasonMusicSpec(ROOT),
   });
   if (opts.onlyOperator) plan = onlyOperatorPlan(plan, opts.onlyOperator, all.operators[opts.onlyOperator]?.subProfessionId);

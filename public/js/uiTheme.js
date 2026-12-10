@@ -7,10 +7,12 @@
 
 import { openZip, normalizePackPath } from './assetPack.js';
 import {
-  BUILTIN_ID, OFFICIAL_PACK_EXT, OFFICIAL_PACK_LIMITS, THEME_LIMITS, applyThemeTo, assessTheme, createVoiceGate,
-  emptyCueState, installedOfficialThemes, officialAssetUrl, officialThemeById, setImportedThemeGroup, stepThemeCues,
-  stripThemePrefix, takeVoiceCues, themePathsOf, themeRelPath, themeRootOf, themeViewSnap,
+  BUILTIN_ID, OFFICIAL_PACK_EXT, OFFICIAL_PACK_LIMITS, THEME_LIMITS, applyThemeTo, assessTheme, assetCssUrl, createVoiceGate,
+  derivedVoiceLangs, emptyCueState, installedOfficialThemes, officialAssetUrl, officialThemeById, setImportedThemeGroup,
+  sliceDeclarations, stepThemeCues, stripThemePrefix, takeVoiceCues, themePathsOf, themeRelPath, themeRootOf, themeViewSnap,
+  themeVoiceLines,
 } from '../../shared/uiTheme.js';
+import { OWN_UI_SLOTS, ownUiCssText, resolveOwnUiSprites } from './ui/ownUi.js';
 
 const DB_NAME = 'sp-ui-themes';
 const DB_STORE = 'packs';
@@ -39,6 +41,25 @@ function voiceStemOf(path) {
   const base = String(path || '').split('/').pop() || '';
   const dot = base.lastIndexOf('.');
   return (dot < 0 ? base : base.slice(0, dot)).toLowerCase();
+}
+
+/** Every path of a dub map (dub → trigger → paths). @param {Record<string, Record<string, string[]>> | null | undefined} langs */
+function dubPaths(langs) {
+  /** @type {string[]} */
+  const out = [];
+  for (const lines of Object.values(langs || {})) for (const paths of Object.values(lines || {})) out.push(...paths);
+  return out;
+}
+
+/**
+ * The dubs a stored record speaks (dub → trigger → paths): its theme.json `voiceLangs`. An imported official pack
+ * without them (the 可露希尔 packs of 0.4.0 / 0.4.1) keeps voice/<dub>/ beside voice/, so they come from its files.
+ * @param {any} rec
+ * @returns {Record<string, Record<string, string[]>>}
+ */
+function recordVoiceLangs(rec) {
+  if (rec?.voiceLangs && typeof rec.voiceLangs === 'object' && Object.keys(rec.voiceLangs).length) return rec.voiceLangs;
+  return rec?.officialPack ? derivedVoiceLangs(rec.voice, (path) => !!rec.files?.[path]) : {};
 }
 
 function withTimeout(p, ms, msg) {
@@ -85,6 +106,23 @@ function defaultRevokeUrl(url) {
 }
 
 /**
+ * The stored bytes of an imported official group's JSON documents, by their `blob:` URL. The page's connect-src is
+ * 'self', so a blob URL cannot be fetched: ui/prefab/view.js reads shop.json / card.json from these Blobs instead
+ * (§37.232; prefabs.json is parsed and kept by shared/uiTheme.js). Filled when a group is registered, dropped with it.
+ * @type {Map<string, Blob>}
+ */
+const importedDocBlobs = new Map();
+
+/**
+ * The stored bytes of one imported official group document, by its blob URL; null for any other URL.
+ * @param {string} url
+ * @returns {Blob | null}
+ */
+export function importedThemeDocumentBlob(url) {
+  return typeof url === 'string' ? importedDocBlobs.get(url) || null : null;
+}
+
+/**
  * @param {{ openDb?: () => Promise<any>, measure?: (blob: Blob) => Promise<{ ok: boolean, width?: number, height?: number }>, createUrl?: (blob: Blob) => string | null, revokeUrl?: (url: string) => void, revokeDelayMs?: number, fetchImpl?: typeof fetch, now?: () => number }} [opts]
  */
 export function createThemeLibrary(opts = {}) {
@@ -103,6 +141,8 @@ export function createThemeLibrary(opts = {}) {
   /** @type {any} */
   let assetManifest = null;
   let manifestLoaded = false;
+  /** @type {Promise<any>|null} one manifest load in flight (a re-check does not start a second fetch) */
+  let manifestLoading = null;
   /** @type {Map<string, string[]>} urls to revoke when that pack is replaced or deleted */
   const urls = new Map();
 
@@ -149,12 +189,12 @@ export function createThemeLibrary(opts = {}) {
       made.set(path, url);
       return url;
     };
-    /** @type {Record<string, { url: string, slice: number[] | null }>} */
+    /** @type {Record<string, { url: string, slice: number[] | null, close?: number[] }>} */
     const images = {};
     for (const [slot, img] of Object.entries(rec.images || {})) {
       const url = urlFor(img.path);
       if (!url) continue;
-      images[slot] = { url, slice: img.slice || null };
+      images[slot] = Array.isArray(img.close) ? { url, slice: img.slice || null, close: img.close } : { url, slice: img.slice || null };
     }
     /** @type {Record<string, { url: string, slice: number[] | null }>} */
     const banners = {};
@@ -176,6 +216,25 @@ export function createThemeLibrary(opts = {}) {
         lines.push(url);
       }
       if (lines.length) voice[key] = lines;
+    }
+    // The other dubs (dub → trigger → URLs); a dub keeps the Chinese clip names, so the character's voice
+    // animations (anims.voice, by stem) are the same.
+    /** @type {Record<string, Record<string, string[]>>} */
+    const voiceLangs = {};
+    for (const [dub, triggers] of Object.entries(recordVoiceLangs(rec))) {
+      /** @type {Record<string, string[]>} */
+      const byTrigger = {};
+      for (const [key, paths] of Object.entries(triggers || {})) {
+        const lines = [];
+        for (const path of paths) {
+          const url = urlFor(path);
+          if (!url) continue;
+          voiceStem[url] = voiceStemOf(path);
+          lines.push(url);
+        }
+        if (lines.length) byTrigger[key] = lines;
+      }
+      if (Object.keys(byTrigger).length) voiceLangs[dub] = byTrigger;
     }
     const thumbnailUrl = rec.thumbnail ? urlFor(rec.thumbnail) : null;
     const previewUrl = rec.preview ? urlFor(rec.preview) : null;
@@ -241,6 +300,7 @@ export function createThemeLibrary(opts = {}) {
       images,
       banners,
       voice,
+      voiceLangs,
       voiceStem,
       character,
       official: rec.official === true,
@@ -287,6 +347,10 @@ export function createThemeLibrary(opts = {}) {
     if (!doc) delete entries['prefabs.json']; // no prefab HUD from a document this client cannot read
     live.prefabsDoc = doc;
     setImportedThemeGroup(name, { prefabsUrl: doc ? entries['prefabs.json']?.path || null : null, prefabsDoc: doc });
+    for (const [rel, entry] of Object.entries(entries)) {
+      const blob = entry?.path && /\.json$/i.test(rel) ? live.files?.[rel] : null;
+      if (blob && typeof blob.text === 'function') importedDocBlobs.set(entry.path, blob);
+    }
     groupViews.set(name, entries);
     publishGroups();
   }
@@ -296,6 +360,9 @@ export function createThemeLibrary(opts = {}) {
     const live = mem.get(id);
     if (!live?.group) return;
     setImportedThemeGroup(live.group.name, null);
+    for (const [rel, entry] of Object.entries(live.group.entries || {})) {
+      if (entry?.path && /\.json$/i.test(rel)) importedDocBlobs.delete(entry.path);
+    }
     if (groupViews.delete(live.group.name)) publishGroups();
   }
 
@@ -429,6 +496,7 @@ export function createThemeLibrary(opts = {}) {
     if (draft.thumbnail) want.add(draft.thumbnail);
     if (draft.preview) want.add(draft.preview);
     for (const lines of Object.values(draft.voice)) for (const path of lines) want.add(path);
+    for (const path of dubPaths(draft.voiceLangs)) want.add(path);
     const sidecars = new Set(draft.character?.spine ? [draft.character.spine.skel, draft.character.spine.atlas] : []);
     // Every listed file keeps a size entry. Only a file the first pass accepted is decoded (or, for the character's
     // skeleton and atlas, kept as bytes: themeSpine.js builds the model from them, §37.232).
@@ -479,6 +547,7 @@ export function createThemeLibrary(opts = {}) {
       for (const tex of report.character.spine.textures) keep.add(tex);
     }
     for (const lines of Object.values(report.voice)) for (const path of lines) keep.add(path);
+    for (const path of dubPaths(report.voiceLangs)) keep.add(path);
     if (report.thumbnail) keep.add(report.thumbnail);
     if (report.preview) keep.add(report.preview);
     for (const path of keep) if (blobs.has(path)) files[path] = blobs.get(path);
@@ -493,6 +562,7 @@ export function createThemeLibrary(opts = {}) {
       images: report.images,
       banners: report.banners,
       voice: report.voice,
+      voiceLangs: report.voiceLangs,
       character: report.character,
       thumbnail: report.thumbnail,
       preview: report.preview,
@@ -595,6 +665,8 @@ export function createThemeLibrary(opts = {}) {
       images: report.images,
       banners: report.banners,
       voice: report.voice,
+      // empty for a pack extracted before theme.json listed its dubs: runtimeOf finds them in voice/<dub>/ (recordVoiceLangs)
+      voiceLangs: report.voiceLangs,
       character: report.character,
       thumbnail: report.thumbnail,
       preview: report.preview,
@@ -668,20 +740,34 @@ export function createThemeLibrary(opts = {}) {
     return n;
   }
 
-  async function loadAssetManifest() {
-    if (manifestLoaded) return assetManifest;
-    manifestLoaded = true;
-    const fetchFn = opts.fetchImpl || globalThis.fetch;
-    if (typeof fetchFn !== 'function') { assetManifest = null; return null; }
-    try {
-      const res = await fetchFn('/data/local-assets.json', { cache: 'no-cache' });
-      if (!res?.ok) { assetManifest = null; return null; }
-      const doc = await res.json();
-      assetManifest = doc && typeof doc === 'object' ? doc : null;
-    } catch {
-      assetManifest = null;
-    }
-    return assetManifest;
+  /**
+   * The local art manifest (data/local-assets.json). Cached after the first load; `refresh` (the theme-settings
+   * re-check) asks the server again, and a failed refresh keeps the manifest already in effect instead of
+   * forgetting every served group.
+   * @param {boolean} [refresh]
+   */
+  async function loadAssetManifest(refresh = false) {
+    if (manifestLoaded && !refresh) return assetManifest;
+    if (manifestLoading) return manifestLoading;
+    manifestLoading = (async () => {
+      const fetchFn = opts.fetchImpl || globalThis.fetch;
+      if (typeof fetchFn !== 'function') return refresh ? assetManifest : null;
+      try {
+        const res = await fetchFn('/data/local-assets.json', { cache: 'no-cache' });
+        if (!res?.ok) return refresh ? assetManifest : null;
+        const doc = await res.json();
+        if (doc && typeof doc === 'object') return doc;
+        return refresh ? assetManifest : null;
+      } catch {
+        return refresh ? assetManifest : null;
+      }
+    })().then((next) => {
+      // A failed first load is "no manifest" (lite server); a failed refresh keeps what is already in effect.
+      if (next !== null || !refresh) assetManifest = next;
+      manifestLoaded = true;
+      return assetManifest;
+    }).finally(() => { manifestLoading = null; });
+    return manifestLoading;
   }
 
   /**
@@ -748,6 +834,32 @@ export function createThemeLibrary(opts = {}) {
     const report = assessTheme({ jsonText, files: measured, storedCount: 0, replace: true });
     if (!report.ok || report.id !== row.id) return { ok: false, code: report.ok ? 'broken' : (report.code || 'broken') };
     const urlOf = (rel) => officialAssetUrl(row.group, group[rel]);
+    // The dubs: theme.json `voiceLangs` (fetched above with the files it names), else — a group extracted before the
+    // extractor listed them — the voice/<dub>/ files the group lists beside voice/ (derivedVoiceLangs; listed files
+    // only, a URL is never guessed). Audio files of the usual size only.
+    let voiceLangs = report.voiceLangs;
+    if (!Object.keys(voiceLangs).length) {
+      const derived = derivedVoiceLangs(report.voice, (rel) => !!urlOf(rel));
+      /** @type {Record<string, Record<string, string[]>>} */
+      const got = {};
+      for (const [dub, triggers] of Object.entries(derived)) {
+        for (const [key, paths] of Object.entries(triggers)) {
+          for (const rel of paths) {
+            if (!blobs[rel]) {
+              try {
+                const res = await fetchFn(urlOf(rel), { cache: 'no-cache' });
+                if (!res?.ok) continue;
+                const bytes = new Uint8Array(await res.arrayBuffer());
+                if (!(bytes.byteLength > 0) || bytes.byteLength > THEME_LIMITS.audio) continue;
+                blobs[rel] = new Blob([bytes], { type: MIME[extOf(rel)] || 'application/octet-stream' });
+              } catch { continue; }
+            }
+            ((got[dub] ||= {})[key] ||= []).push(rel);
+          }
+        }
+      }
+      voiceLangs = got;
+    }
     let character = report.character || null;
     if (character?.spine) {
       const skel = urlOf(character.spine.skel);
@@ -765,6 +877,7 @@ export function createThemeLibrary(opts = {}) {
       if (path) keep.add(path);
     }
     for (const lines of Object.values(report.voice)) for (const path of lines) keep.add(path);
+    for (const path of dubPaths(voiceLangs)) keep.add(path);
     if (report.thumbnail) keep.add(report.thumbnail);
     if (report.preview) keep.add(report.preview);
     if (character?.image?.path) keep.add(character.image.path);
@@ -780,6 +893,7 @@ export function createThemeLibrary(opts = {}) {
       images: report.images,
       banners: report.banners,
       voice: report.voice,
+      voiceLangs,
       character,
       thumbnail: report.thumbnail,
       preview: report.preview,
@@ -839,6 +953,8 @@ export function createThemeLibrary(opts = {}) {
       groupListeners.add(fn);
       return () => groupListeners.delete(fn);
     },
+    /** The server's local-asset groups (group → entries). Empty until the manifest has loaded. */
+    servedGroups: () => (assetManifest && assetManifest.groups && typeof assetManifest.groups === 'object' ? assetManifest.groups : {}),
     get: (id) => mem.get(id) || null,
     get sessionOnly() { return sessionOnly; },
     get lastReport() { return lastReport; },
@@ -933,17 +1049,187 @@ function applySlotAspects(root, pack, key) {
   }
 }
 
+/** Drop `own_*` pictures so a switched-off 自制界面跟随主题 does not paint them. Explicit `tokens` stay. */
+export function packWithoutOwnSlots(pack) {
+  if (!pack?.images) return pack;
+  let images = null;
+  for (const slot of OWN_UI_SLOTS) {
+    if (!pack.images[slot]) continue;
+    if (!images) images = { ...pack.images };
+    delete images[slot];
+  }
+  return images ? { ...pack, images } : pack;
+}
+
+/**
+ * Write or clear `#sp-own-ui`. `active` is a real pack (not the built-in look). `enabled` is the setting.
+ * @param {Document | { getElementById: Function, createElement: Function, head?: { appendChild: Function }, documentElement?: { appendChild: Function } }} doc
+ * @param {{ colors?: Record<string, string> | null, tokens?: Record<string, string> | null, enabled?: boolean, active?: boolean }} [opts]
+ */
+export function writeOwnUiStyle(doc, { colors = null, tokens = null, enabled = false, active = false } = {}) {
+  if (!doc?.getElementById || !doc.createElement) return '';
+  let el = doc.getElementById('sp-own-ui');
+  if (!el) {
+    el = doc.createElement('style');
+    el.id = 'sp-own-ui';
+    const parent = doc.head || doc.documentElement;
+    if (!parent?.appendChild) return '';
+    parent.appendChild(el);
+  }
+  const text = active && enabled ? ownUiCssText(colors, tokens) : '';
+  el.textContent = text;
+  return text;
+}
+
+/** Properties and dataset tokens this module painted for official own-interface defaults. */
+function blankOwn() {
+  return { props: [], slots: [], slices: [], dialogX: false };
+}
+
+const ownExtras = new WeakMap();
+
+/** The own_* slot a custom property belongs to, or ''. `--sp-own-side-icon` is not one of these. */
+function slotOfOwnProp(name) {
+  if (name.startsWith('--sp-img-')) return name.slice('--sp-img-'.length);
+  if (name.startsWith('--sp-slice-top-')) return name.slice('--sp-slice-top-'.length);
+  if (name.startsWith('--sp-slice-rem-')) return name.slice('--sp-slice-rem-'.length);
+  if (name.startsWith('--sp-slice-px-')) return name.slice('--sp-slice-px-'.length);
+  if (name.startsWith('--sp-slice-')) return name.slice('--sp-slice-'.length);
+  return '';
+}
+
+/**
+ * Drop the previous official defaults. A slot in `keepSlots` was just written by applyThemeTo from the pack's own
+ * image, so its properties and dataset token stay. `--sp-own-side-icon` is ours alone and always goes.
+ * @param {{ style: { removeProperty: Function }, dataset: Record<string, string> }} root
+ * @param {ReadonlySet<string>} keepSlots
+ */
+function clearOwnExtras(root, keepSlots) {
+  const prev = ownExtras.get(root) || blankOwn();
+  const keep = keepSlots || new Set();
+  for (const name of prev.props) {
+    if (name === '--sp-own-side-icon' || name.startsWith('--sp-own-ava-') || name.startsWith('--sp-own-x-')) {
+      root.style.removeProperty(name);
+      continue;
+    }
+    const slot = slotOfOwnProp(name);
+    if (slot && keep.has(slot)) continue;
+    root.style.removeProperty(name);
+  }
+  const dropSlot = new Set(prev.slots.filter((slot) => !keep.has(slot)));
+  const dropSlice = new Set(prev.slices.filter((slot) => !keep.has(slot)));
+  if (dropSlot.size) {
+    const slots = (root.dataset.spSlot || '').split(/\s+/).filter((s) => s && !dropSlot.has(s));
+    if (slots.length) root.dataset.spSlot = slots.join(' ');
+    else delete root.dataset.spSlot;
+  }
+  if (dropSlice.size) {
+    const slices = (root.dataset.spSlice || '').split(/\s+/).filter((s) => s && !dropSlice.has(s));
+    if (slices.length) root.dataset.spSlice = slices.join(' ');
+    else delete root.dataset.spSlice;
+  }
+  delete root.dataset.spOwnAround;
+  // only the flag this function set: a pack's own dialog ✕ (applyThemeTo) stays
+  if (prev.dialogX) delete root.dataset.spOwnDialogX;
+  ownExtras.set(root, blankOwn());
+}
+
+function rememberOwn(root, name) {
+  ownExtras.get(root).props.push(name);
+}
+
+/**
+ * Official default pictures for own_* slots the pack did not name. Clears the previous defaults first.
+ * A missing file paints nothing for that slot. `enabled` false only clears.
+ * @param {{ style: { setProperty: Function, removeProperty: Function }, dataset: Record<string, string> }} root
+ * @param {{ id?: string, images?: Record<string, { url?: string }> } | null} pack
+ * @param {Record<string, Record<string, { path?: string, w?: number, h?: number }>> | null | undefined} groups
+ * @param {{ enabled?: boolean }} [opts]
+ */
+export function applyOfficialOwnSprites(root, pack, groups, { enabled = true } = {}) {
+  if (!root?.style?.setProperty || !root.dataset) return;
+  const official = !!(enabled && pack && officialThemeById(pack.id));
+  const named = new Set();
+  if (official) {
+    for (const slot of OWN_UI_SLOTS) {
+      if (pack.images?.[slot]?.url) named.add(slot);
+    }
+  }
+  clearOwnExtras(root, named);
+  if (!official) return;
+  const resolved = resolveOwnUiSprites(groups, pack.id, named);
+  const slots = new Set((root.dataset.spSlot || '').split(/\s+/).filter(Boolean));
+  const slices = new Set((root.dataset.spSlice || '').split(/\s+/).filter(Boolean));
+  const rec = ownExtras.get(root);
+  for (const slot of OWN_UI_SLOTS) {
+    const info = resolved[slot];
+    if (!info) continue;
+    const css = assetCssUrl(info.url);
+    if (!css) continue;
+    const prop = `--sp-img-${slot}`;
+    root.style.setProperty(prop, css);
+    rememberOwn(root, prop);
+    slots.add(slot);
+    rec.slots.push(slot);
+    if (info.slice) {
+      for (const [name, value] of Object.entries(sliceDeclarations(slot, info.slice))) {
+        root.style.setProperty(name, value);
+        rememberOwn(root, name);
+      }
+      slices.add(slot);
+      rec.slices.push(slot);
+    }
+    if (info.icon) {
+      root.style.setProperty('--sp-own-side-icon', info.icon);
+      rememberOwn(root, '--sp-own-side-icon');
+    }
+    if (info.around && info.slice) {
+      // the frame placed as the official one is around its portrait, scaled to ours (ui-theme.css: --pa units)
+      const [t, r, b, l] = info.slice;
+      const [ot, or, ob, ol] = info.around.out;
+      const vals = { unit: info.around.unit, ot, or, ob, ol, wt: t, wr: r, wb: b, wl: l };
+      for (const [k, v] of Object.entries(vals)) {
+        root.style.setProperty(`--sp-own-ava-${k}`, String(v));
+        rememberOwn(root, `--sp-own-ava-${k}`);
+      }
+      root.dataset.spOwnAround = slot;
+    }
+    if (info.close && info.slice && slot === 'own_dialog') {
+      // the frame draws a ✕: the dialog's close button sits on it (ui-theme.css .modal__x), in sprite units from the corner
+      root.style.setProperty('--sp-own-x-r', String(info.close.right));
+      root.style.setProperty('--sp-own-x-t', String(info.close.top));
+      rememberOwn(root, '--sp-own-x-r');
+      rememberOwn(root, '--sp-own-x-t');
+      root.dataset.spOwnDialogX = '1';
+      rec.dialogX = true;
+    }
+  }
+  if (slots.size) root.dataset.spSlot = [...slots].join(' ');
+  else delete root.dataset.spSlot;
+  if (slices.size) root.dataset.spSlice = [...slices].join(' ');
+  else delete root.dataset.spSlice;
+}
+
+function themeAssetGroups() {
+  const manifest = composeLocalManifest({ groups: library.servedGroups() }, library.importedGroups());
+  return manifest && manifest.groups ? manifest.groups : {};
+}
+
 /** Paint `id`, or the built-in look when the id is empty or the pack is gone. */
 export function applyUiTheme(id) {
   const pack = themePack(id);
-  const key = pack ? `${pack.id}:${pack.rev}` : '';
+  const ownOn = settingsGet().themeOwnUi !== false;
+  const key = pack ? `${pack.id}:${pack.rev}:${ownOn ? 'own' : 'off'}` : '';
   if (key === appliedKey && (pack ? voicePackId === pack.id : voicePackId === '')) return pack;
   appliedKey = key;
   const root = rootEl();
   if (root) {
-    applyThemeTo(root, pack);
+    applyThemeTo(root, ownOn ? pack : packWithoutOwnSlots(pack));
     applySlotAspects(root, pack, key);
+    applyOfficialOwnSprites(root, pack, themeAssetGroups(), { enabled: ownOn });
   }
+  const doc = globalThis.document;
+  if (doc) writeOwnUiStyle(doc, { colors: pack?.colors, tokens: pack?.tokens, enabled: ownOn, active: !!pack });
   if (!pack) {
     stopVoice();
     voicePackId = '';
@@ -955,7 +1241,18 @@ export function applyUiTheme(id) {
   return pack;
 }
 
+/** The theme screen's line (playThemeVoiceLine): its end callback, run once when it ends or anything replaces it. */
+let lineEnd = null;
+function endLine() {
+  const fn = lineEnd;
+  lineEnd = null;
+  if (fn) {
+    try { fn(); } catch { /* the screen's state must not stop the audio */ }
+  }
+}
+
 function stopVoice() {
+  endLine();
   voiceGen += 1;
   gate.finish();
   noteVoiceStem(null);
@@ -978,6 +1275,7 @@ export function syncThemeVoiceVolume() {
 
 function playUrl(url) {
   if (typeof Audio !== 'function') { gate.finish(); return; }
+  endLine();
   const gen = ++voiceGen;
   if (!voiceEl) {
     voiceEl = new Audio();
@@ -995,9 +1293,39 @@ function playUrl(url) {
   }
 }
 
+/**
+ * One line of a theme's voice for the theme screen's 卫戍语音 (§37.404), not a match cue: whatever line plays stops,
+ * `url` plays at the voice volume (voice², silent when muted or at 0). `onEnd` runs once, when the line ends, fails, is
+ * stopped or another line (a match cue too) replaces it. Returns the stop function.
+ * @param {string} url @param {(() => void) | null} [onEnd]
+ */
+export function playThemeVoiceLine(url, onEnd = null) {
+  stopVoice();
+  if (typeof Audio !== 'function' || typeof url !== 'string' || !url) {
+    onEnd?.();
+    return () => {};
+  }
+  const gen = ++voiceGen;
+  if (!voiceEl) {
+    voiceEl = new Audio();
+    voiceEl.preload = 'auto';
+  }
+  lineEnd = onEnd;
+  const over = () => { if (gen === voiceGen) endLine(); };
+  voiceEl.onended = over;
+  voiceEl.onerror = over;
+  voiceEl.volume = voiceVolume();
+  voiceEl.src = url;
+  const started = voiceEl.play();
+  if (started && typeof started.catch === 'function') started.catch(over);
+  return () => { if (gen === voiceGen) stopVoice(); };
+}
+
+/** A trigger's lines in the player's 语音语言 (settings.voiceLang), Chinese where the pack has no such dub (themeVoiceLines). */
 function linesOf(id) {
-  const pack = themePack(settingsGet().uiTheme);
-  return pack?.voice?.[id] || [];
+  const s = settingsGet() || {};
+  const pack = themePack(s.uiTheme);
+  return pack ? themeVoiceLines(pack.voice, pack.voiceLangs, id, s.voiceLang) : [];
 }
 
 function playCues(cues) {
@@ -1015,7 +1343,20 @@ export function noteThemeView(view) {
   const snap = themeViewSnap(view);
   const step = stepThemeCues(cueState, snap);
   cueState = step.state;
-  if (step.cues.length) playCues(step.cues);
+  if (step.cues.length) {
+    playCues(step.cues);
+    for (const fn of cueListeners) {
+      try { fn(step.cues); } catch { /* a listener's failure never stops the cues */ }
+    }
+  }
+}
+
+/** The match cues of noteThemeView, whether or not the pack has a voice for them (the board trap's cheer, §37.456). */
+const cueListeners = new Set();
+/** @param {(cues: string[]) => void} fn @returns {() => void} unsubscribe */
+export function onThemeCues(fn) {
+  cueListeners.add(fn);
+  return () => cueListeners.delete(fn);
 }
 
 /**
@@ -1027,7 +1368,7 @@ export function noteThemeBuy(buy) {
   playCues([buy.trigger]);
 }
 
-export async function bootUiThemes() {
+async function bootThemesOnce() {
   try { await library.boot(); } catch { /* session only */ }
   let manifest;
   try { manifest = await library.loadAssetManifest(); } catch { manifest = null; }
@@ -1067,16 +1408,116 @@ export async function bootUiThemes() {
 }
 
 /**
+ * Re-check the stored `uiTheme` after boot. The theme settings call bootUiThemes() again whenever they open
+ * (ui/themeSettings.js), and a pack that was valid at boot can be gone by then — its group no longer served, an
+ * import half-written, this browser's storage cleared. Same checks as the boot (prepareTheme: the installed
+ * official group or the imported official pack; library.get for a custom pack), but a stored id that no longer
+ * resolves now falls back to the built-in terminal WITH the 'broken' notice, so a dead theme does not stay
+ * selected until the next reload. A theme that still resolves is re-applied (applyUiTheme is a no-op then).
+ */
+async function revalidateActiveTheme() {
+  const id = settingsGet().uiTheme;
+  if (!id) return;
+  if (officialThemeById(id)) {
+    // prepareTheme(recheck) checks the served group again before trusting the loaded record: a theme can outlive
+    // the group it came from (a lite server, a manifest that no longer lists it). A loaded pack is not refetched.
+    const prepared = await prepareTheme(id, { recheck: true });
+    if (prepared.ok) { applyUiTheme(id); clearBrokenNotice(); return; }
+    settingsSet({ uiTheme: '' });
+    library.setNotice('broken');
+    applyUiTheme('');
+    return;
+  }
+  if (library.get(id)) { applyUiTheme(id); clearBrokenNotice(); return; }
+  settingsSet({ uiTheme: '' });
+  library.setNotice('broken');
+  applyUiTheme('');
+}
+
+/** A selection that resolves clears a previous 'broken' notice; the 'session' storage warning is not a failure. */
+function clearBrokenNotice() {
+  if (library.lastNotice === 'broken') library.setNotice(null);
+}
+
+let themeBootStarted = false;
+let themeBootResolve = null;
+let themeBootReject = null;
+/**
+ * The boot's failure, once (null while it succeeds or is still running); themesReady() rejects with it.
+ * @type {Error | null}
+ */
+let themeBootError = null;
+const themeReady = new Promise((resolve, reject) => { themeBootResolve = resolve; themeBootReject = reject; });
+// ui/settings.js starts the boot at import without awaiting it: a handler attached now keeps a failed boot from
+// becoming an unhandled rejection, and themesReady() still returns the rejected promise to whoever can fall back.
+themeReady.catch(() => {});
+
+/**
+ * Run the theme library boot once. Screens that need the selected pack (the WebGL shop's colours, character
+ * spine and fonts) await `themesReady()`; before this the pack record is null and they would mount with
+ * DEFAULT_SKIN_COLORS and no character, which is what a reload with a cold cache exposes.
+ *
+ * Every later call (the theme settings mount again whenever they open) re-validates the selected pack instead of
+ * only waiting for the boot: a theme whose files no longer resolve falls back to the built-in terminal with the
+ * broken notice (revalidateActiveTheme).
+ *
+ * This function itself never rejects (settings.js starts it without awaiting): a failed boot is logged, and
+ * `themesReady()` rejects with the same error so a dependent screen can fall back (the DOM shop bar).
+ * @returns {Promise<void>}
+ */
+export async function bootUiThemes() {
+  if (!themeBootStarted) {
+    themeBootStarted = true;
+    try {
+      await bootThemesOnce();
+    } catch (err) {
+      themeBootError = err instanceof Error ? err : new Error(String(err));
+      console.error('[uiTheme] theme boot failed; the interface keeps the built-in look', themeBootError);
+      if (themeBootReject) themeBootReject(themeBootError);
+      return;
+    }
+    if (themeBootResolve) themeBootResolve();
+  } else {
+    // Later calls are the theme settings opening: boot itself ran once, but the selected pack must be checked
+    // again (see revalidateActiveTheme) instead of trusting the boot-time state for the whole session.
+    await themeReady.catch(() => {});
+    if (themeBootError) return;
+    try {
+      await revalidateActiveTheme();
+    } catch { /* a failed re-check keeps the current look; the next open tries again */ }
+    return;
+  }
+  await themeReady.catch(() => {});
+}
+
+/**
+ * Resolve after the theme library has booted and the selected pack is applied; starts the boot if needed.
+ * Rejects with the boot error when the boot failed (an unhandled rejection cannot happen: the boot attaches a
+ * handler at module load). A caller that cannot work without the selected pack falls back on that rejection.
+ * @returns {Promise<void>}
+ */
+export function themesReady() {
+  if (!themeBootStarted) bootUiThemes();
+  return themeReady;
+}
+
+
+/**
  * Load an official pack before selectTheme. selectTheme stays synchronous: an import paints
  * in the same turn the zip returns. Missing official group is `missing` (no damage notice).
+ * `recheck` (the theme-settings re-validation) checks the served group again before trusting a loaded record:
+ * a theme can outlive the group it came from, and `/data/local-assets.json` is re-read for that check. The loaded
+ * pack itself is not refetched.
+ * @param {string} id
+ * @param {{ recheck?: boolean }} [opts]
  */
-export async function prepareTheme(id) {
+export async function prepareTheme(id, { recheck = false } = {}) {
   if (!id || id === BUILTIN_ID || !officialThemeById(id)) return { ok: true };
-  if (library.get(id)?.official) return { ok: true };
-  const manifest = await library.loadAssetManifest();
+  const manifest = await library.loadAssetManifest(recheck);
   if (!installedOfficialThemes(manifest).some((row) => row.id === id)) {
     return library.get(id)?.officialPack ? { ok: true } : { ok: false, code: 'missing' };
   }
+  if (library.get(id)?.official) return { ok: true };
   return library.loadOfficial(officialThemeById(id), manifest);
 }
 
@@ -1111,6 +1552,23 @@ export function selectTheme(id) {
   const next = id && id !== BUILTIN_ID ? id : '';
   settingsSet({ uiTheme: next });
   applyUiTheme(next);
+  // A selection that succeeded (the built-in terminal included) is not a broken theme any more; the 'session'
+  // storage warning is not a theme failure and stays until the storage works again.
+  clearBrokenNotice();
+}
+
+/**
+ * Apply a theme chosen in 设置 → 界面主题 or on the theme screen (§37.404): an official pack is loaded first
+ * (prepareTheme), then selected. `broken`: an official pack whose files failed to load — not one that is merely not
+ * installed here (`missing`), which only refreshes the list.
+ * @param {string} id  '' (or BUILTIN_ID) for the built-in look
+ * @returns {Promise<{ ok: boolean, broken: boolean }>}
+ */
+export async function applyThemeChoice(id) {
+  const prepared = await prepareTheme(id);
+  if (!prepared.ok) return { ok: false, broken: prepared.code !== 'missing' };
+  selectTheme(id);
+  return { ok: true, broken: false };
 }
 
 export async function importThemeZip(file) {

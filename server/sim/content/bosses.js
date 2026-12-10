@@ -158,6 +158,21 @@ export const SELF_BOUND = Object.freeze([
   'enemy_9032_aclionk', 'enemy_9033_acdeer',
 ]);
 /**
+ * 规程's 自缚 leaders and the other flags of their 天赋 line, kept apart from SELF_BOUND (the bots' boss-field layout and
+ * the renderer key on that list). PRTS, read 2026-12-03: 假想敌：械 (both sections) "持有自缚、不可阻挡、失衡免疫、被传送免疫",
+ * 假想敌：茧 (both) "持有自缚、不可阻挡、失衡免疫", 后兽 "自缚" (it moves only by its own 【时移】 blink, archetypes.js
+ * blinkForward, which a 自缚 does not stop; no current V3_1 / V3_1_1 wave spawns it). 失衡免疫 = flag `noDisplace`. Every
+ * teleport of the engine (余 S2, 克莱门莎's cabin) already refuses a 自缚 unit, so 械's 被传送免疫 needs no flag of its own.
+ * Until round 97 none of them held 自缚: 余 S2 teleported 械 and 茧 (GitHub #1022) and a 失重 械 rode 克莱门莎's cabin (§37.436).
+ */
+export const REGULATION_SELF_BOUND = Object.freeze({
+  enemy_9029_acfnc: Object.freeze({ unblockable: true, noDisplace: true }),
+  enemy_9029_acfnc_2: Object.freeze({ unblockable: true, noDisplace: true }),
+  enemy_9035_acspider: Object.freeze({ unblockable: true, noDisplace: true }),
+  enemy_9035_acspider_2: Object.freeze({ unblockable: true, noDisplace: true }),
+  enemy_2123_dyjsww: Object.freeze({}),
+});
+/**
  * Self-bound leaders whose area strike hits a random operator within the leader's rangeRadius and the four tiles beside
  * it — 阿利斯泰尔's 【王权号令】 (kitLion decree). The bots space their units against it (server/match/bot.js, DESIGN §37.64).
  */
@@ -295,9 +310,7 @@ export function branchSpawn(b, tpl, name, phaseIdx, { fallback = null, mods = nu
 function summonMods(b, hpRatio = null) {
   const s = b.flags && b.flags.enemyScale;
   if (!s || typeof s !== 'object') return hpRatio ? { hpMul: hpRatio } : null;
-  const m = { hpMul: (Number.isFinite(s.hpMul) && s.hpMul > 0 ? s.hpMul : 1) * (hpRatio || 1), atkMul: s.atkMul, speedMul: s.speedMul };
-  if (s.supplyHpMul != null) m.supplyHpMul = s.supplyHpMul;
-  return m;
+  return { ...s, hpMul: (Number.isFinite(s.hpMul) && s.hpMul > 0 ? s.hpMul : 1) * (hpRatio || 1) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -316,6 +329,9 @@ function onSpawn(b, e) {
   const kit = BOSS_KITS[e.defId] || REGULATION_BOSS_KITS[e.defId];
   if (typeof kit !== 'function') return;
   if (SELF_BOUND.includes(e.defId)) b.addBuff(e, { key: 'boss:selfBound', persist: true, flags: { noMove: true, selfBound: true, unblockable: true } });
+  else if (Object.hasOwn(REGULATION_SELF_BOUND, e.defId)) {
+    b.addBuff(e, { key: 'boss:selfBound', persist: true, flags: { noMove: true, selfBound: true, ...REGULATION_SELF_BOUND[e.defId] } });
+  }
   const tpl = templateOf(b);
   const ab = abOf(b, e);
   let list = [];
@@ -366,11 +382,19 @@ const nearestOf = (b, e, pred) => {
   for (const o of b.enemies) { if (!o.alive || o === e || !pred(o)) continue; const d = hypot(o.x - e.x, o.y - e.y); if (d < bd) { bd = d; best = o; } }
   return best;
 };
-/** Apply a floor to an enemy whose data attack speed is 0 (skill-driven leaders: 铳/管/弦). */
+/**
+ * Apply a floor to an enemy whose data attack speed is 0 (skill-driven leaders: 铳/管/弦): the floor (or the talent
+ * stacks in `extra`, whichever is higher) is the attack speed. A round's additive attack speed — 规程 co-op 终极's global
+ * effects, `aspdAdd`: spawns.js sets `base.aspd = def.aspd + aspdAdd` — stays on top of it, so the buff subtracts
+ * `def.aspd`, not the whole base (§37.353; until the merge it subtracted the base and the round bonus cancelled)
+ * [ASSUMED: the data does not say how the official client scales these skill-driven attacks under a global
+ * attack-speed effect]. Without a round bonus `base.aspd` is `def.aspd` and the result is unchanged.
+ */
 function aspdFloor(b, e, extra = 0) {
   const rawAspd = e.def.raw && e.def.raw.stats ? Number(e.def.raw.stats.aspd) : NaN;
   if (!(rawAspd === 0)) return;
-  b.addBuff(e, { key: 'boss:aspd', persist: true, mods: { aspd: Math.max(ASPD_FLOOR, rawAspd + extra) - e.base.aspd } });
+  const defAspd = Number.isFinite(e.def.aspd) ? e.def.aspd : e.base.aspd;
+  b.addBuff(e, { key: 'boss:aspd', persist: true, mods: { aspd: Math.max(ASPD_FLOOR, rawAspd + extra) - defAspd } });
 }
 /**
  * Engine target priority (blocker → taunt → latest deployed), made fair for two players on one boss field: within the top
@@ -701,7 +725,11 @@ function kitGun(ab, e, b) {
         for (const sp of b2.enemies) {
           if (!sp.alive || !isSpring(sp)) continue;
           b2.fx('link', { x: e2.x, y: e2.y, from: e2.id, to: sp.id, kind: 'faithLink', dur: s3.bb.interval ?? 1 });
-          for (const u of b2.allies()) if (segDist(u.x, u.y, e2.x, e2.y, sp.x, sp.y) <= LINK_WIDTH) hurt(b2, e2, u, s3.bb.value ?? 0, 'phys', { ignoreSelect: true, tags: ['faithLink'] });
+          for (const u of b2.allies()) if (segDist(u.x, u.y, e2.x, e2.y, sp.x, sp.y) <= LINK_WIDTH) {
+            // cosmetic fx (round 87): enemy_achunt_chain_hit on each operator this tick already hurts. Before hurt, so a killing tick still names a living target. No state and no RNG.
+            b2.fx('achuntHit', { x: u.x, y: u.y, id: e2.id, target: u.id });
+            hurt(b2, e2, u, s3.bb.value ?? 0, 'phys', { ignoreSelect: true, tags: ['faithLink'] });
+          }
         }
       },
     });

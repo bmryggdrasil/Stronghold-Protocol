@@ -166,7 +166,7 @@ describe('GitHub #8 and #484: 本局信息 in the strategy draft (real server, h
       emptyFactions: scope.querySelector('.brief-factions .t-dim')?.textContent || '',
       bonds: [...scope.querySelectorAll('.brief-bond')].map((el) => ({
         id: el.dataset.bond, name: el.querySelector('.bond__name')?.textContent || '',
-        off: el.classList.contains('is-off'), incomplete: el.classList.contains('is-incomplete'), partial: el.classList.contains('is-partial'),
+        off: el.classList.contains('is-off'), incomplete: el.classList.contains('is-incomplete'),
         x: !!el.querySelector('.bond.is-disabled .bond__ban'), tag: !!el.querySelector('.bond__tag'),
       })),
       rows: [...scope.querySelectorAll('.brief-bonds .brief-h > span:first-child')].map((el) => el.textContent),
@@ -275,7 +275,7 @@ describe('GitHub #8 and #484: 本局信息 in the strategy draft (real server, h
     assert.equal((await st(page)).phase, 'BAND_DRAFT', 'the press on the backdrop confirmed nothing');
     // 关闭
     await openDialog(p);
-    await press(p, '[data-testid="match-info-close"]', '关闭');
+    await press(p, '[data-testid="match-info-close"]');
     await page.waitForFunction(() => !document.querySelector('.minfo-dlg'), { timeout: 3000 });
     assert.equal(await selBand(page), sel0, 'the highlighted band is untouched');
     assert.deepEqual((await intents(page)).slice(req0), [], 'no intent while looking');
@@ -378,7 +378,7 @@ describe('GitHub #8 and #484: 本局信息 in the strategy draft (real server, h
       });
       assert.deepEqual(clipped, [], width + 'px: scrolling reveals every name, description, ability and banned operator');
       await shot(page, 'window-' + width + '-scrolled');
-      await press(p, '[data-testid="match-info-close"]', '关闭');
+      await press(p, '[data-testid="match-info-close"]');
       await page.waitForFunction(() => !document.querySelector('.minfo-dlg'), { timeout: 3000 });
       assert.equal(await selBand(page), selected, width + 'px: closing preserves the selected strategy');
       const interactive = await page.evaluate(() => {
@@ -460,7 +460,7 @@ describe('GitHub #8 and #484: 本局信息 in the strategy draft (real server, h
     assert.ok(s1 > 0 && s2 < s1, `the countdown keeps running in the dialog (${s1} → ${s2})`);
     await shot(picker.page, picker.phone ? 'coop-phone-dialog-picker-844' : 'coop-dialog-picker');
     if (picker.phone) {
-      await press(picker, '[data-testid="match-info-close"]', '关闭');
+      await press(picker, '[data-testid="match-info-close"]');
     } else {
       await picker.page.keyboard.press('Escape');
     }

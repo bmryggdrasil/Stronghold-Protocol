@@ -56,10 +56,12 @@ import { fxAvailable } from '../render/vfx/available.js';
 import { resolveOfficialFx } from '../render/vfx/tier.js';
 import { ScreenFitSection } from './screenFit.js';
 import { ThemeSection } from './themeSettings.js';
+import { openThemeScreen } from '../screens/themeScreen.js';
 import {
   applyUiTheme, bindThemeSettings, bootUiThemes, composeLocalManifest, importedThemeGroups, onImportedThemeGroups, syncThemeVoiceVolume,
 } from '../uiTheme.js';
 import { data } from '../data.js';
+import { shopCapability } from './shop/gate.js';
 import { askPersistStorage, importSupport, storagePersisted } from '../assetCache.js';
 import { assetImport, pruneImportedAssets } from '../assetPack.js';
 import { cosmetics } from '../cosmetics.js';
@@ -489,6 +491,14 @@ export function SettingsModal({ open, onClose }) {
   const s = useSettings();
   const [tested, setTested] = useState(false);
   const [touchUi] = useState(() => detectFeatures().coarse && !detectFeatures().fine);
+  // The canvas shop's card-mark switches belong to a canvas theme: read the same local groups game.js hands to
+  // shopCapability, and re-read them when the local manifest arrives (the settings dialog can open first).
+  const [localGroups, setLocalGroups] = useState(() => data.get('local')?.groups || null);
+  useEffect(() => {
+    const read = () => setLocalGroups(data.get('local')?.groups || null);
+    read();
+    return data.subscribe((name) => { if (name === 'local') read(); });
+  }, []);
   const mtNote = machineTranslationNote(); // a pack marked as machine translation says so under the switch
   const communityNote = communityTranslationNote(); // version i18n marked communityTranslated (act3 Terra fills)
   const [fxOk, setFxOk] = useState(false);  // effects extracted from the local client: the 官方特效 row shows
@@ -572,6 +582,15 @@ export function SettingsModal({ open, onClose }) {
       </div>
       <p class="set-hint">${t('拖动及选择朝向时：关闭保持原视角；适度缩小保留七成大小的商店，镜头适度放大；完全收起使用原有放大视角。结束后恢复原状。')}</p>
     ` },
+    { id: 'shopFoldRewardHint', category: 'controls', render: () => {
+      // The canvas shop only (a DOM-bar player has the reminder pill already); offered while a canvas theme is
+      // selected, like the card-mark switches.
+      if (!shopCapability(localGroups, s.uiTheme).ok) return null;
+      return html`
+        <${Toggle} label=${t('折叠商店时保留奖励按钮')} micro="FOLDED REWARD" value=${s.shopFoldRewardHint} onChange=${(v) => updateSettings({ shopFoldRewardHint: v })} />
+        <p class="set-hint">${t('折叠商店后，如果还有待选奖励，在展开按钮旁保留奖励按钮（显示奖励名和数量）；默认关闭，折叠时和刷新/冻结一起收起。')}</p>
+      `;
+    } },
     { id: 'wakeLock', category: 'controls', render: () => html`
       <${Toggle} label=${t('全屏时保持屏幕常亮')} micro="SCREEN WAKE LOCK" value=${s.fullscreenWakeLock} onChange=${(v) => updateSettings({ fullscreenWakeLock: v })} />
       <p class="set-hint" data-testid="wake-lock-hint">${tParts(isIOS()
@@ -619,13 +638,40 @@ export function SettingsModal({ open, onClose }) {
       <${Toggle} label=${t('骷髅手指光标')} micro="PRTS CURSOR" value=${s.arknightsCursor} testId="arknights-cursor" onChange=${v => updateSettings({ arknightsCursor: v })} />
       <p class="set-hint">${t('使用明日方舟的骷髅手指光标；文字输入、拖动和缩放仍保留系统光标。')}</p>
     ` },
+    // 更换主题 (§37.404): the dialog closes, the official theme screen opens over the screen behind it
     { id: 'theme', category: 'appearance', render: () => html`
-      <${ThemeSection} activeId=${s.uiTheme || ''} />
+      <${ThemeSection} activeId=${s.uiTheme || ''} onOpenScreen=${() => { onClose?.(); openThemeScreen(); }} />
     ` },
     { id: 'themeMotion', category: 'appearance', render: () => html`
       <${Toggle} label=${t('主题动画')} micro="THEME MOTION" value=${s.themeMotion} onChange=${(v) => updateSettings({ themeMotion: v })} />
       <p class="set-hint" data-testid="theme-motion-hint">${t('规程里乌萨斯齐心团、可露希尔主题界面的循环动画（倒计时与按钮的闪光等）。关闭后只显示静态画面，适合配置较低的设备；系统开启“减少动态效果”时也不播放。')}</p>
     ` },
+    // 自制界面跟随主题 (§37.455): the match UI we made ourselves takes the pack's colours and own_* frames
+    { id: 'themeOwnUi', category: 'appearance', render: () => html`
+      <${Toggle} label=${t('自制界面跟随主题')} micro="THEME OWN UI" value=${s.themeOwnUi} onChange=${(v) => updateSettings({ themeOwnUi: v })} />
+      <p class="set-hint" data-testid="theme-own-ui-hint">${t('对局里我们自己做的界面（设置等弹窗、左侧玩家列表、右侧效果栏、左下角按钮）使用主题的配色和边框')}</p>
+    ` },
+    // 经典界面 (§37.398, the owner 2026-11-30): the earlier remake screens the official-look restorations replaced. The
+    // 干员调配 overlay's remembered view is dropped on a switch, so it opens on the setting's default view again
+    { id: 'classicUi', category: 'appearance', render: () => html`
+      <${Toggle} label=${t('经典界面')} micro="CLASSIC UI" value=${s.classicUi} testId="classic-ui"
+        onChange=${(v) => { updateSettings({ classicUi: v }); savePref('loadout.view', null); }} />
+      <p class="set-hint" data-testid="classic-ui-hint">${t('改回重制版早期的界面：规程大厅右下角的独立模拟 / 同盟模拟入口、编号格的选择模拟协议，干员调配默认显示列表。关闭时按官方界面还原。')}</p>
+    ` },
+    // 卡面技能图标展示: the 干员调配 skill badge on the shop's operator cards, in the DOM bar and the canvas shop alike —
+    // off by default (the official cards have none; the owner, 2026-11-29), so offered with every theme
+    { id: 'shopSkillIcon', category: 'appearance', render: () => html`
+      <${Toggle} label=${t('卡面技能图标展示')} micro="SKILL ICON" value=${s.shopSkillIcon} onChange=${(v) => updateSettings({ shopSkillIcon: v })} />
+    ` },
+    { id: 'shopMarks', category: 'appearance', render: () => {
+      // Only while the selected theme can mount the canvas shop (the gate's own capability test): every other
+      // theme keeps the DOM bar, where these switches would do nothing — so they are not offered there.
+      if (!shopCapability(localGroups, s.uiTheme).ok) return null;
+      return html`
+        <${Toggle} label=${t('替补自选标记展示')} micro="STAND-IN / DIY" value=${s.shopMarkStandIn} onChange=${(v) => updateSettings({ shopMarkStandIn: v })} />
+        <${Toggle} label=${t('晋升和持有进度展示')} micro="PROMOTION & OWNED" value=${s.shopMarkProgress} onChange=${(v) => updateSettings({ shopMarkProgress: v })} />
+      `;
+    } },
     { id: 'hotkeys', category: 'controls', render: active => html`
       <${HotkeySection} active=${active} keys=${s.keys} touchUi=${touchUi} />
     ` },

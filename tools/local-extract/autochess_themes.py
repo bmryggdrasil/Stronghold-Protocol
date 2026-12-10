@@ -1,13 +1,19 @@
 """Official 卫戍协议 in-match UI themes (AUTOCHESS_SKIN) → spTheme 1 packs.
 
 Opt-in, like the battle effects: a plain extract.py run does not touch them, and themes/ is not in
-expected_local_groups. Run:
+expected_local_groups. Run (the packaging flow installs into the local extraction; a scratch root is for review):
 
-  extract.py --only theme --themes <backup-or-ab-root> --out <scratch> --manifest <scratch>/local-assets.json
+  extract.py --only theme --themes <backup-or-ab-root> --out public/assets/local --manifest data/local-assets.json
   extract.py --only theme/<id>     one of ac_n_initial, ac_n_iron, ac_s_closur
 
 Reads the theme bundles, the outer thumbnails and the voice packs from --themes. --game is only for a
 dependency the backup does not carry. Writes <out>/themes/<id>/{theme.json,layout.json,sprites,voice,spine}.
+
+`export_themes(..., shopdocs=True)` is extract.py's --only shopdocs: beside the theme pack it also writes
+card.json and shop.json, through card_prefab.py, shop_prefab.py and the two enrichment steps, and registers
+all three documents in the manifest. A plain --only theme run keeps `shopdocs` off and writes no card / shop
+document (those need the recovered 0.4.0 card/shop producer and its CAB index). The documents may lack
+enrichment fields when a step warns (tools/local-extract/SHOPDOCS.md).
 
 theme.json is the pack the interface-theme reader loads. layout.json is the prefab tree (RectTransform,
 Image, Text, CanvasGroup, animation clip names) plus the chess-frame / level-icon / shop-level hubs, so a
@@ -15,13 +21,21 @@ later HUD pass can rebuild the shop, countdown, ready button and banners without
 Since 0.4.0 (spLayout 2) the tree also carries layout groups, fitters, layout elements, masks, sliders,
 status drivers, tweens, script references (node ids) and each Image's material and exported file
 (ui_components.py). prefabs.json is the client's copy (no indentation): those trees, the bitmap fonts' glyphs
-and the bundle's legacy AnimationClips (public/js/ui/prefab/).
+and the bundle's legacy AnimationClips (public/js/ui/prefab/). card.json is the 规程 shop card on its own
+(card_prefab.py): the `autochess_shop_card_item` tree, the materials' shader parameters, the clips the card
+animates, the particle systems, the Images that take their sprite from the theme at runtime, and the
+frame_lv*_obj / chess_level_*_obj sub-prefabs. Reading a sprite, a texture or a script class that lives in
+another bundle needs the CAB index of unity_deps.py, which caches its scan in .cache/.
 
 [ASSUMED] A prefab slot's image is the main background or frame sprite (pick_main_sprite), not every
 sprite in the prefab. [ASSUMED] ac_s_closur has no skinSoundPreviewDict; its CN clip names match
 ac_n_iron, so the same voiceId → placeType rows are used. [ASSUMED] Voice files are MP3 quality 4, the
-same local choice as versions.export_audio, not the ogg name in the pack example. Japanese clips are
-extracted under voice/jp/ and are not listed in theme.json, so one trigger does not play both languages.
+same local choice as versions.export_audio, not the ogg name in the pack example. The Chinese lines
+(voice_cn/<id>.ab, else the theme's sound-effect bundle audio/autochess_skin_se/<id>.ab) are `voice`; every
+other dub the client holds (VOICE_DUBS: voice/<id>.ab Japanese, voice_en/ English, voice_kr/ Korean) is written
+under voice/<dub>/ with the same clip names and listed in theme.json `voiceLangs` (dub → trigger → files), so the
+player's 语音语言 picks one language per trigger and Chinese stays the fallback (shared/uiTheme.js). Bundle names
+are matched without the 2.8 Windows client's content hash (bundle_key).
 [ASSUMED] When UnityPy returns only the tight mesh, the raster is padded back to the sprite rect
 using textureRectOffset (bottom-left), so a button file matches the rect the prefab displays.
 [ASSUMED] shop_main is omitted unless the shop prefab has a plate at least 480×150 that is not a
@@ -36,7 +50,10 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import bundle_paths
+import skin_trap
 import ui_components as uic
+import unity_deps
 
 THEME_IDS = ('ac_n_initial', 'ac_n_iron', 'ac_s_closur')
 DEFAULT_THEME = 'ac_n_initial'
@@ -120,6 +137,11 @@ TRIGGER_ORDER = (
     'AUTOCHESS_COUNTDOWN', 'AUTOCHESS_MERGE_TRIPLE', 'AUTOCHESS_ALLIANCE_LEVEL',
     'AUTOCHESS_FREEZE',
 )
+# The voice dubs a theme can carry beside its Chinese lines, in the client's 语音语言 names (public/js/voicePrefs.js
+# VOICE_LANGS without 'cn'), and the folder of the client's AssetBundles each lies in — the operators' layout
+# (audio/sound_beta_2/voice_cn|voice|voice_en|voice_kr/<id>.ab, docs/ASSETS.md 干员战斗语音). Each dub is written under
+# voice/<dub>/ with the Chinese clip names and listed in theme.json `voiceLangs`.
+VOICE_DUBS = (('jp', 'voice'), ('en', 'voice_en'), ('kr', 'voice_kr'))
 HEX_COLOR = re.compile(r'^#[0-9A-F]{6}([0-9A-F]{2})?$')
 PIN_RE = re.compile(r"default:\s*'([0-9a-f]{40})'")
 VERSION_RE = re.compile(r'CN data (\d+\.\d+\.\d+)')
@@ -138,6 +160,76 @@ def num(value):
 
 def safe_stem(name):
     return SAFE.sub('_', str(name)).strip('._')[:120] or 'unnamed'
+
+
+def strip_suffix(text, suffix):
+    """str.removesuffix for Python 3.8 (the method arrived in 3.9)."""
+    text = str(text)
+    if suffix and text.endswith(suffix):
+        return text[:-len(suffix)]
+    return text
+
+
+# The sampler fields every texture record carries: the texture's own `m_TextureSettings` wrap/filter plus its
+# own pixel size, which is not the sprite rect a record's `w`/`h` hold (measured from the client's Texture2D
+# records; public/js/render/shop/cardStage.js applies them).
+SAMPLING_KEYS = ('wrapU', 'wrapV', 'filter', 'texW', 'texH')
+
+
+def _int_or_none(value):
+    """A serialized int/float → int; None when the field is absent or not a number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return int(round(float(value)))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def texture_sampling(texture_object):
+    """A Texture2D's WrapU/WrapV/FilterMode and own size, every key None when the object is unreadable.
+
+    The official effect shaders declare `dcl_sampler sN, mode_default` and no wrap clause, so the texture's
+    `m_TextureSettings` alone decides how UV outside [0,1] samples: 0 Repeat, 1 Clamp, 2 Mirror, 3 MirrorOnce.
+    `texW`/`texH` are `m_Width`/`m_Height` (the whole texture); a record's `w`/`h` are the sprite's `m_Rect`,
+    which is the visible crop and can be smaller (inner_flow: rect 187×58, texture 192×60).
+    """
+    out = dict.fromkeys(SAMPLING_KEYS)
+    if texture_object is None:
+        return out
+    try:
+        tree = texture_object.read_typetree()
+    except Exception:
+        return out
+    if not isinstance(tree, dict):
+        return out
+    settings = tree.get('m_TextureSettings')
+    if isinstance(settings, dict):
+        out['wrapU'] = _int_or_none(settings.get('m_WrapU'))
+        out['wrapV'] = _int_or_none(settings.get('m_WrapV'))
+        out['filter'] = _int_or_none(settings.get('m_FilterMode'))
+    out['texW'] = _int_or_none(tree.get('m_Width'))
+    out['texH'] = _int_or_none(tree.get('m_Height'))
+    return out
+
+
+def texture_of(pointer, objects):
+    """The Texture2D object a same-bundle PPtr names (a Sprite's `m_RD.texture`), else None."""
+    file_id, path_id = _pptr(pointer)
+    if file_id or not path_id or not objects:
+        return None
+    obj = objects.get(path_id)
+    return obj if obj is not None and obj.type.name == 'Texture2D' else None
+
+
+def _sprite_sampling(sprite_object, objects):
+    """Sampling fields of the Texture2D a Sprite draws; all None when the sprite or its texture is unreadable."""
+    try:
+        tree = sprite_object.read_typetree()
+    except Exception:
+        return dict.fromkeys(SAMPLING_KEYS)
+    rd = tree.get('m_RD') if isinstance(tree, dict) else None
+    return texture_sampling(texture_of((rd or {}).get('texture'), objects))
 
 
 def _tokens(text):
@@ -578,10 +670,11 @@ def voice_rows_for(theme_id, sound_dict):
     return [], False
 
 
-def voice_groups(rows, present_clips=None):
+def voice_groups(rows, present_clips=None, prefix='voice/'):
     """placeType → ['voice/cn_001.mp3', …] in sortId order. A clip not in present_clips is skipped.
 
-    present_clips is a set of lower-case voice ids, or None to keep every row.
+    present_clips is a set of lower-case voice ids, or None to keep every row. `prefix` is the files' folder
+    (`voice/jp/` for the Japanese dub, which keeps the Chinese clip names).
     """
     grouped = {}
     ordered = sorted(rows or [], key=lambda row: ((row or {}).get('sortId') or 0, (row or {}).get('voiceId') or ''))
@@ -594,7 +687,7 @@ def voice_groups(rows, present_clips=None):
             continue
         if present_clips is not None and voice_id.lower() not in present_clips:
             continue
-        rel = f'voice/{voice_id.lower()}.mp3'
+        rel = f'{prefix}{voice_id.lower()}.mp3'
         bucket = grouped.setdefault(place, [])
         if rel not in bucket:
             bucket.append(rel)
@@ -603,13 +696,31 @@ def voice_groups(rows, present_clips=None):
     return {key: grouped[key] for key in ranked}
 
 
-def build_theme(meta, colors, images, banners, voice):
-    """spTheme 1 object. Keys are exactly the pack's, in the documented order."""
+def dub_groups(rows, dub_clips):
+    """theme.json `voiceLangs`: dub → placeType → ['voice/<dub>/cn_001.mp3', …], in VOICE_DUBS order.
+
+    `dub_clips` is dub → the lower-case voice ids exported for it (export_voice's keys). The rows are the Chinese ones:
+    the dubs keep the clip names. A dub with no exported row is left out, so a theme with the Chinese lines alone has
+    no `voiceLangs`.
+    """
+    out = {}
+    for dub, _folder in VOICE_DUBS:
+        clips = (dub_clips or {}).get(dub)
+        if not clips:
+            continue
+        groups = voice_groups(rows, set(clips), prefix=f'voice/{dub}/')
+        if groups:
+            out[dub] = groups
+    return out
+
+
+def build_theme(meta, colors, images, banners, voice, voice_langs=None):
+    """spTheme 1 object. Keys are exactly the pack's, in the documented order; `voiceLangs` only when a dub exists."""
     banner_out = {}
     for key in BANNER_KEYS:
         if key in (banners or {}):
             banner_out[key] = banners[key]
-    return {
+    doc = {
         'spTheme': SP_THEME,
         'id': meta['id'],
         'name': meta.get('name') or meta['id'],
@@ -623,6 +734,25 @@ def build_theme(meta, colors, images, banners, voice):
         'banners': banner_out,
         'voice': voice or {},
     }
+    if voice_langs:
+        doc['voiceLangs'] = voice_langs
+    return doc
+
+
+def voice_langs_ok(value):
+    """theme.json `voiceLangs`: a VOICE_DUBS dub → a non-empty object of trigger → non-empty list of voice/<dub>/ files."""
+    dubs = {dub for dub, _folder in VOICE_DUBS}
+    if not isinstance(value, dict) or not value:
+        return False
+    for dub, groups in value.items():
+        if dub not in dubs or not isinstance(groups, dict) or not groups:
+            return False
+        for files in groups.values():
+            if not isinstance(files, list) or not files:
+                return False
+            if any(not isinstance(rel, str) or not rel.startswith(f'voice/{dub}/') for rel in files):
+                return False
+    return True
 
 
 def theme_errors(doc):
@@ -630,12 +760,14 @@ def theme_errors(doc):
     errors = []
     if not isinstance(doc, dict):
         return ['not an object']
-    extra = set(doc) - set(THEME_KEYS) - {'character'}
+    extra = set(doc) - set(THEME_KEYS) - {'character', 'voiceLangs'}
     missing = set(THEME_KEYS) - set(doc)
     if extra:
         errors.append('extra keys: ' + ','.join(sorted(extra)))
     if 'character' in doc and not character_ok(doc.get('character')):
         errors.append('character')
+    if 'voiceLangs' in doc and not voice_langs_ok(doc.get('voiceLangs')):
+        errors.append('voiceLangs')
     if missing:
         errors.append('missing keys: ' + ','.join(sorted(missing)))
     if doc.get('spTheme') != SP_THEME:
@@ -839,6 +971,9 @@ def _image_info(tree, objects):
         info.update(_sprite_fields(obj))
     except Exception:
         info['sprite'] = None
+    # The picture's own sampler state, so a reader that has to sample outside the quad's UV range (tiled sweep
+    # masks) reads the texture's wrap instead of assuming `fract`.
+    info.update(_sprite_sampling(obj, objects))
     return info
 
 
@@ -972,8 +1107,9 @@ def _export_material_textures(env, objects, dest_dir, book):
             if not name or name in out:
                 continue
             info = book.resolve(name) if book is not None else None
+            sampling = texture_sampling(tex)
             if info and info.get('file'):
-                out[name] = {'file': info['file'], 'w': info.get('w'), 'h': info.get('h')}
+                out[name] = {'file': info['file'], 'w': info.get('w'), 'h': info.get('h'), **sampling}
                 continue
             try:
                 image = data.image
@@ -984,7 +1120,7 @@ def _export_material_textures(env, objects, dest_dir, book):
             rel = f'sprites/tex_{safe_stem(name)}.webp'
             dest_dir.mkdir(parents=True, exist_ok=True)
             _save_raster(image, dest_dir / f'tex_{safe_stem(name)}.webp')
-            out[name] = {'file': rel, 'w': image.size[0], 'h': image.size[1]}
+            out[name] = {'file': rel, 'w': image.size[0], 'h': image.size[1], **sampling}
     return out
 
 
@@ -1029,7 +1165,10 @@ def _resolve_refs(root, ctx):
         return value
 
     def fix(node):
-        for key in ('slider', 'status', 'colorGroup', 'scripts'):
+        # `levelStyles` / `prefabRefs` / `events` / `components` are the card's own node references (card_prefab.py
+        # resolves a level style's `frameObjNode` to a tree id); leaving them as raw `_Ref` objects makes card.json
+        # unserializable.
+        for key in ('slider', 'status', 'colorGroup', 'scripts', 'components', 'events', 'levelStyles', 'prefabRefs'):
             if key in node:
                 node[key] = sub(node[key])
         if 'slider' in node:
@@ -1221,35 +1360,85 @@ def text_named(env, name):
     return None
 
 
+def bundle_key(name):
+    """A bundle path as the lookups name it: lower-case, without the content hash before `.ab`.
+
+    The Windows client of 2.8 (2026-11-24) names every bundle `<stem>.<6 hex>.ab`
+    (`ui/autochess/autochessvariantskin/[uc]ac_s_closur.759d59.ab`, `audio/autochess_skin_se/ac_n_iron.03c094.ab`); the
+    iOS client, a hot-update cache from before 2.8 and a backup keep `<stem>.ab`. Both are indexed under the plain
+    name, so `_find_ending(index, 'voice_cn/ac_s_closur.ab')` finds either. The hash rule is bundle_paths' (one
+    6-hex suffix right before `.ab`), shared with every other lookup of the extractor.
+    """
+    return bundle_paths.logical_posix(str(name).lower())
+
+
 def _index_bundles(roots):
-    """Lower-case relative path → file. The first root wins. Filename keys are stored only when unique."""
-    found, names = {}, {}
+    """Logical relative path → the file `bundle_paths.choose` opens.
+
+    Every candidate for one logical key is collected (the plain name and every
+    `<stem>.<6 hex>.ab` sibling), then `choose`: the plain name wins, else the
+    greatest 6-hex suffix. That is the same file `bundle_paths.resolve` opens, so
+    two walks of one directory no longer disagree with it. The first root that
+    has a logical key wins; a later root does not replace it. Filename keys (the
+    basename only) are stored only when that basename lives in one directory —
+    hash siblings there are one key, the same `choose`.
+    """
+    grouped = {}
     for root in roots:
         root = Path(root)
         if not root.exists():
             continue
         if root.is_file():
-            found.setdefault(root.name.lower(), root)
+            key = bundle_key(root.name)
+            if key not in grouped:
+                grouped[key] = [root]
             continue
+        local = {}
         for dirpath, _dirnames, filenames in os.walk(root):
             for filename in filenames:
                 if not filename.lower().endswith('.ab'):
                     continue
                 path = Path(dirpath) / filename
-                rel = path.relative_to(root).as_posix().lower()
-                if rel not in found:
-                    found[rel] = path
-                    names.setdefault(filename.lower(), []).append(path)
+                rel = bundle_key(path.relative_to(root).as_posix())
+                local.setdefault(rel, []).append(path)
+        for rel, paths in local.items():
+            if rel not in grouped:
+                grouped[rel] = paths
+    found, names = {}, {}
+    for rel, paths in grouped.items():
+        found[rel] = bundle_paths.choose(paths)
+        if '/' not in rel:
+            continue
+        for path in paths:
+            names.setdefault(bundle_key(path.name), []).append(path)
     for filename, paths in names.items():
-        if len(paths) == 1:
-            found.setdefault(filename, paths[0])
+        if len({path.parent for path in paths}) == 1:
+            found.setdefault(filename, bundle_paths.choose(paths))
     return found
 
 
 def _find_ending(index, suffix):
-    suffix = suffix.lower().lstrip('/')
-    hits = sorted(rel for rel in index if '/' in rel and rel.endswith(suffix))
-    return index[hits[0]] if hits else index.get(suffix)
+    """First bundle whose logical path ends with `suffix`.
+
+    A 6-hex content hash before `.ab` is ignored, so `outer.ef0194.ab` matches
+    `outer.ab`. Several files with one logical path use bundle_paths.choose
+    (plain name, else the greatest hash). `voice/` still does not match
+    `voice_cn/` because the logical path must end with the suffix. When several
+    logical paths match, the lexicographically first logical path wins — the
+    same pick as sorting the relative paths on a plain-named client.
+    """
+    suffix = bundle_paths.logical_posix(suffix.lower().lstrip('/'))
+    groups = {}
+    for rel, path in index.items():
+        if '/' not in rel:
+            continue
+        logical = bundle_paths.logical_posix(rel)
+        if logical.endswith(suffix):
+            groups.setdefault(logical, []).append(path)
+    if not groups:
+        return index.get(suffix)
+    logical = sorted(groups)[0]
+    return bundle_paths.choose(groups[logical])
 
 
 def _load_env(path):
@@ -1259,17 +1448,45 @@ def _load_env(path):
     return env, {obj.path_id: obj for obj in env.objects}
 
 
+def raster_bytes(image, suffix='.webp'):
+    """The bytes `_save_raster` writes for `suffix` (`.webp`, or `.png` when WebP fails)."""
+    import io
+    if getattr(image, 'mode', None) != 'RGBA' and hasattr(image, 'convert'):
+        image = image.convert('RGBA')
+    buf = io.BytesIO()
+    if suffix == '.png':
+        image.save(buf, 'PNG')
+    else:
+        image.save(buf, 'WEBP', lossless=True, quality=100, method=4, exact=True)
+    return buf.getvalue()
+
+
+def raster_matches(image, path):
+    """True when `path` already holds the bytes this image would be saved as."""
+    file_path = Path(path)
+    try:
+        current = file_path.read_bytes()
+    except OSError:
+        return False
+    if not current:
+        return False
+    try:
+        fresh = raster_bytes(image, file_path.suffix.lower() or '.webp')
+    except Exception:
+        return False
+    return fresh == current
+
+
 def _save_raster(image, dest_webp):
     """Lossless WebP. PNG only when WebP fails. Returns the file name written."""
-    if image.mode != 'RGBA':
-        image = image.convert('RGBA')
+    dest_webp = Path(dest_webp)
     dest_webp.parent.mkdir(parents=True, exist_ok=True)
     try:
-        image.save(dest_webp, 'WEBP', lossless=True, quality=100, method=4, exact=True)
+        dest_webp.write_bytes(raster_bytes(image, '.webp'))
         return dest_webp.name
     except Exception:
         png = dest_webp.with_suffix('.png')
-        image.save(png, 'PNG')
+        png.write_bytes(raster_bytes(image, '.png'))
         return png.name
 
 
@@ -1286,7 +1503,7 @@ class SpriteBook:
         if not official_or_name:
             return None
         stem = str(official_or_name).replace('\\', '/').split('/')[-1]
-        stem = stem.lower().removesuffix('.png').removesuffix('.webp')
+        stem = strip_suffix(strip_suffix(stem.lower(), '.png'), '.webp')
         hits = self.by_name.get(stem) or []
         if not hits:
             return None
@@ -1452,7 +1669,7 @@ def index_prefabs(env, objects):
 
 def match_prefab(index, official_path):
     stem = str(official_path or '').replace('\\', '/').split('/')[-1].lower()
-    stem = stem.removesuffix('.prefab')
+    stem = strip_suffix(stem, '.prefab')
     hits = index.get(stem) or []
     if not hits:
         return None
@@ -1464,6 +1681,17 @@ def match_prefab(index, official_path):
         if parent and parent in hit[2].lower():
             return hit
     return hits[0]
+
+
+def tree_count(node):
+    """Nodes in a prefab tree; used to distinguish the full shop panel from the small theme HUD panel."""
+    if not isinstance(node, dict):
+        return 0
+    return 1 + sum(tree_count(child) for child in (node.get('children') or []))
+
+
+SHOP_PANEL_MIN_NODES = 180
+
 
 
 def read_hubs(env):
@@ -1558,7 +1786,7 @@ def export_text_spines(env, dest_dir):
         page_tex = []
         missing = False
         for page in pages:
-            tex = textures.get(page.lower().removesuffix('.png')) or textures.get(Path(page).stem.lower())
+            tex = textures.get(strip_suffix(page.lower(), '.png')) or textures.get(Path(page).stem.lower())
             if tex is None:
                 missing = True
                 break
@@ -1655,8 +1883,12 @@ def _ref_for(book, sprite_name, size=None):
     return image_ref(info['file'], info.get('slice')), info
 
 
-def export_themes(themes_dirs, out_root, manifest, log, ids, repo_root, game_root=None):
-    """Write the selected theme packs under out_root/themes. Returns the file count."""
+def export_themes(themes_dirs, out_root, manifest, log, ids, repo_root, game_root=None, shopdocs=False):
+    """Write the selected theme packs under out_root/themes. Returns the file count.
+
+    `shopdocs=True` (extract.py --only shopdocs) also writes card.json / shop.json and their enrichment, and
+    builds the CAB index their cross-file reads need; a plain theme run writes only the theme pack.
+    """
     roots = [Path(p) for p in (themes_dirs or [])]
     index = _index_bundles(roots)
     tables, table_err = load_autochess_data(repo_root)
@@ -1701,6 +1933,7 @@ def export_themes(themes_dirs, out_root, manifest, log, ids, repo_root, game_roo
     books = {}
     total = 0
     records = []
+    cab_index = _cab_index(roots, game_root, repo_root, log) if ids and shopdocs else None
     for theme_id in ids:
         if theme_id not in loaded:
             log(f'skip theme {theme_id}: not loaded')
@@ -1709,19 +1942,36 @@ def export_themes(themes_dirs, out_root, manifest, log, ids, repo_root, game_roo
             count, record = _export_one(
                 theme_id, loaded, books, outer_env, index, out_root, manifest, log,
                 skins.get(theme_id) or {}, colors.get(theme_id) or {}, sounds, anims.get(theme_id) or {},
-                version,
+                version, cab_index, game_root, shopdocs,
             )
         except Exception as err:
             log(f'FAIL theme {theme_id}: {err}')
             continue
         total += count
         records.append(record)
-        log(f'theme {theme_id}: {count} files, {record["restyled"]} restyled slots, voice {record["voiceClips"]}')
+        dubs = ''.join(f', {dub} {n}' for dub, n in record['voiceLangs'].items())
+        log(f'theme {theme_id}: {count} files, {record["restyled"]} restyled slots, voice {record["voiceClips"]}{dubs}')
     summary_dir = out_root / THEME_SUB
     summary_dir.mkdir(parents=True, exist_ok=True)
     (summary_dir / 'summary.json').write_text(
         json.dumps({'version': version, 'themes': records}, ensure_ascii=False, indent=2), encoding='utf-8')
     return total
+
+
+def _cab_index(roots, game_root, repo_root, log):
+    """CAB → bundle for card.json's cross-file reads, cached under .cache/. Empty when resolution is off."""
+    if unity_deps.deps_disabled():
+        log('theme card: dependency resolution off (SP_NO_AB_DEPS); foreign names stay unresolved')
+        return {}
+    scanned = [Path(root) for root in list(roots) + ([game_root] if game_root else [])]
+    scanned = [root for root in scanned if root.exists()]
+    if not scanned:
+        return {}
+    try:
+        return unity_deps.index_bundles(scanned, cache=unity_deps.cache_path(repo_root), log=log)
+    except Exception as err:  # noqa: BLE001  a missing index costs names, not the extraction
+        log(f'warn theme card: no CAB index ({err}); foreign names stay unresolved')
+        return {}
 
 
 def _owner_book(owner, loaded, books):
@@ -1733,7 +1983,8 @@ def _owner_book(owner, loaded, books):
     return books[owner]
 
 
-def _export_one(theme_id, loaded, books, outer_env, index, out_root, manifest, log, skin, color_row, sounds, voice_anims, version):
+def _export_one(theme_id, loaded, books, outer_env, index, out_root, manifest, log, skin, color_row, sounds, voice_anims, version,
+                cab_index=None, game_root=None, shopdocs=False):
     src = loaded[theme_id]
     env, objects, config = src['env'], src['objects'], src['config']
     group = f'{THEME_SUB}/{theme_id}'
@@ -1834,31 +2085,37 @@ def _export_one(theme_id, loaded, books, outer_env, index, out_root, manifest, l
 
     rows, voice_assumed = voice_rows_for(theme_id, sounds)
     voice_files = {}
+    dub_files = {}
     if rows:
         voice_bundle = _find_ending(index, f'audio/autochess_skin_se/{theme_id}.ab')
         cn_bundle = _find_ending(index, f'voice_cn/{theme_id}.ab')
-        jp_bundle = _find_ending(index, f'voice/{theme_id}.ab')
-        # voice/ must not match voice_cn/. _find_ending requires the suffix at the end, and
-        # voice_cn/… does not end with voice/….
+        # The Chinese lines: voice_cn/, else the theme's own sound-effect bundle (乌萨斯齐心团, voicePackType SINGLE).
         target = cn_bundle or voice_bundle
         if target is not None:
             try:
                 voice_files = export_voice(target, dest / 'voice', 'voice/')
             except Exception as err:
                 log(f'  warn {theme_id} voice: {err}')
-        if jp_bundle is not None and jp_bundle != target:
+        # Every other dub the client holds. voice/ must not match voice_cn/ (or voice_en/ …): _find_ending requires
+        # the suffix at the end, and voice_cn/… does not end with voice/….
+        for dub, folder in VOICE_DUBS:
+            bundle = _find_ending(index, f'{folder}/{theme_id}.ab')
+            if bundle is None or bundle == target:
+                continue
             try:
-                export_voice(jp_bundle, dest / 'voice' / 'jp', 'voice/jp/')
+                dub_files[dub] = export_voice(bundle, dest / 'voice' / dub, f'voice/{dub}/')
             except Exception as err:
-                log(f'  warn {theme_id} jp voice: {err}')
+                log(f'  warn {theme_id} {dub} voice: {err}')
     present = set(voice_files)
     voice = voice_groups(rows, present) if rows else {}
+    voice_langs = dub_groups(rows, dub_files) if rows else {}
     for rel in voice_files.values():
         _list_file(manifest, group, rel, kind='AudioClip')
-    jp_dir = dest / 'voice' / 'jp'
-    if jp_dir.is_dir():
-        for path in sorted(jp_dir.glob('*.mp3')):
-            _list_file(manifest, group, f'voice/jp/{path.name}', kind='AudioClip')
+    for dub, _folder in VOICE_DUBS:
+        dub_dir = dest / 'voice' / dub
+        if dub_dir.is_dir():
+            for path in sorted(dub_dir.glob('*.mp3')):
+                _list_file(manifest, group, f'voice/{dub}/{path.name}', kind='AudioClip')
 
     hubs = read_hubs(env)
 
@@ -1893,7 +2150,7 @@ def _export_one(theme_id, loaded, books, outer_env, index, out_root, manifest, l
         'description': skin.get('skinDesc') or '',
         'version': version,
     }
-    theme = build_theme(skin_meta, colors_of(color_row), images, banners, voice)
+    theme = build_theme(skin_meta, colors_of(color_row), images, banners, voice, voice_langs)
     if character:
         theme['character'] = character
     problems = theme_errors(theme)
@@ -1929,8 +2186,34 @@ def _export_one(theme_id, loaded, books, outer_env, index, out_root, manifest, l
             'extracted': False,
             'inThemeBundle': bool(mentioned),
             'clientChecked': False,
-            'note': 'skinTrapId. The theme bundle does not contain this id. battleSkin.overwritePrefab is false and skinOrPrefabId is null in skin_table, and no bundle file in the theme backup is named for it. It is not a plain Spine beside the UI skeleton, so it is not extracted.',
+            'note': ('skinTrapId: the theme\'s shop trap on the board. Its prefab is a 3D model (meshes, a skinned mesh, '
+                     'an Animator and particle systems) in the battle token package (pkgrps/btl_pfb_tokens_*.ab), not in '
+                     'the theme bundle; this pack draws 2D prefabs and Spine only, so it is not extracted. The official '
+                     'effect preview shows the trap as the theme bundle\'s picture arts/effectpreview/special_desc_trap '
+                     '(`preview`, exported with the other sprites).'),
         }
+        # §37.404: the theme screen draws this picture on its 效果预览 board (themeScreenModel.js PREVIEW_TRAP_FILE).
+        _trap_ref, trap_picture = _ref_for(book, 'special_desc_trap')
+        if trap_picture and trap_picture.get('file'):
+            board['preview'] = trap_picture['file']
+        # §37.456: a shopdocs run (its CAB index reaches the hot-update model bundle) also exports the trap itself with
+        # the FX extractor into trap/ — the client plays it on the board (render/vfx/boardTrap.js). Theme group only:
+        # it ships with this theme's pack, never in the shared fx store.
+        trap_ab = skin_trap.ab_root_for(game_root) if (shopdocs and cab_index) else None
+        if trap_ab is not None:
+            try:
+                trap_files = skin_trap.export_trap(trap_id, trap_ab, cab_index, dest, log)
+            except Exception as err:  # noqa: BLE001  the theme pack stands without its board trap
+                log(f'  warn {theme_id}: board trap {trap_id}: {err}')
+                trap_files = []
+            for rel in trap_files:
+                _list_file(manifest, group, rel, kind='BoardTrap')
+            if trap_files:
+                board['extracted'] = True
+                board['manifest'] = f'{skin_trap.TRAP_SUB}/trap.json'
+                board['note'] = ('skinTrapId: the theme\'s shop trap on the board, exported with the FX extractor into '
+                                 'trap/ (trap.json: files, facing variants, the Animator\'s state machine). The 效果预览 '
+                                 'keeps the theme bundle\'s picture arts/effectpreview/special_desc_trap (`preview`).')
 
     effects = None
     if src.get('effects'):
@@ -1983,6 +2266,75 @@ def _export_one(theme_id, loaded, books, outer_env, index, out_root, manifest, l
     (dest / 'prefabs.json').write_text(json.dumps(hud, ensure_ascii=False, separators=(',', ':')) + '\n', encoding='utf-8')
     _list_file(manifest, group, 'prefabs.json', kind='TextAsset')
 
+    card_summary = None
+    if shopdocs:
+        card = None
+        card_files = []
+        try:
+            import card_prefab
+            card, card_files = card_prefab.build(
+                src['bundle'], group, dest, book, index=cab_index, version=version, log=log)
+        except Exception as err:  # noqa: BLE001  a card that cannot be read leaves the pack's other files in place
+            log(f'  warn {theme_id} card.json: {err}')
+        if card is not None:
+            # Register the produced document before reading anything else back from it: a failure in the summary or
+            # the file list below must not hide a card.json that is already written.
+            _list_file(manifest, group, 'card.json', kind='TextAsset')
+            for rel in card_files:
+                # Shader porting pages (`shaders/*.md`) are developer notes, not theme data: card_prefab no longer
+                # writes them, and a stale copy from an older extraction must not be registered here either.
+                if rel in manifest.get(group, {}) or rel.endswith('.md'):
+                    continue
+                kind = 'Texture2D' if '/tex_' in rel else 'Sprite'
+                _list_file(manifest, group, rel, kind=kind)
+            card_summary = {
+                'nodes': card['nodeCount'],
+                'materials': len(card['materials']),
+                'clips': len(card['clips']),
+                'particles': len(card['particles']),
+                'shaders': {name: {'compiled': record['compiled'], 'properties': len(record['properties'])}
+                            for name, record in card['shaders'].items()},
+                'sub': {name: {'nodes': doc['nodeCount'], 'clips': len(doc['clips']), 'materials': len(doc['materials'])}
+                        for name, doc in card['sub'].items()},
+                'files': len(card_files),
+                'unresolved': len(card['unresolved']),
+            }
+
+        # shop chrome is only for themes that actually carry the full panel_shop_main prefab.
+        # Keep the base producer first, then the two field-preserving enrichments:
+        #   shop base -> particles -> pathIDs.
+        shop_slot = config.get('shop_main') or {}
+        shop_hit = match_prefab(prefabs_index, shop_slot.get('prefab') or 'panel_shop_main')
+        shop_full = shop_hit is not None and tree_count(prefab_trees.get(shop_hit[0])) >= SHOP_PANEL_MIN_NODES
+        if shop_full:
+            battle_bundle = _find_ending(index, 'ui/autochess/[uc]autochessbattle.ab')
+            if battle_bundle is None:
+                log(f'  warn {theme_id} shop.json: battle bundle not in index')
+            else:
+                try:
+                    import shop_prefab
+                    shop_prefab.export_shop(
+                        src['bundle'], battle_bundle, dest, theme=theme_id, version=version,
+                        index=cab_index, log=log)
+                except Exception as err:  # noqa: BLE001  a shop that cannot be read leaves the pack's other files in place
+                    log(f'  warn {theme_id} shop.json: {err}')
+                else:
+                    # shop.json exists once export_shop returns, so register it first. The enrichments only add the
+                    # pathId / particle fields (the mask is part of the base document), and each warns on failure: a
+                    # broken enrichment keeps the base file.
+                    _list_file(manifest, group, 'shop.json', kind='TextAsset')
+                    # The enrichment modules are flat beside this one, so these are normal imports. Each raises when
+                    # its game root has no readable theme / battle bundles (PersistentData first, then
+                    # StreamingAssets/AB/Windows), which must not abort an --only shopdocs run.
+                    import path_ids
+                    import theme_particles
+                    for step, enrich in (('theme_particles', theme_particles.enrich_theme),
+                                         ('path_ids', path_ids.enrich_theme)):
+                        try:
+                            enrich(dest, game_root, log)
+                        except (Exception, SystemExit) as err:  # noqa: BLE001  the base document stays usable
+                            log(f'  warn {theme_id} shop.json {step}: {err}')
+
     file_count = 0
     byte_count = 0
     for dirpath, _dirs, filenames in os.walk(dest):
@@ -2004,11 +2356,15 @@ def _export_one(theme_id, loaded, books, outer_env, index, out_root, manifest, l
         'voice': {key: len(files) for key, files in voice.items()},
         'voiceAssumed': voice_assumed,
         'voiceClips': sum(len(files) for files in voice.values()),
+        # dub → clips listed in theme.json voiceLangs (VOICE_DUBS); the Chinese lines are voiceClips
+        'voiceLangs': {dub: sum(len(files) for files in groups.values()) for dub, groups in voice_langs.items()},
         'spine': layout['spine'],
         'fonts': layout['fonts'],
         'hubs': {name: len(rows) for name, rows in layout['hubs'].items()},
         'hud': _hud_interest(prefab_trees),
     }
+    if card_summary is not None:
+        record['card'] = card_summary
     return file_count, record
 
 

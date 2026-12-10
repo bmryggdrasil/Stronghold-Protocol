@@ -110,8 +110,10 @@ summon slots; `temp[0..4]` has 5 permanent item slots. The equipment row does no
 `_fillHandFromTemp` refills each row in arrival order when recompute frees space, clearing the deadline on arrival.
 
 [ASSUMED] Owner decision 2026-11-09: equipment fills right-to-left; normal buys/reward picks and voluntary unequip
-require a free slot in their own row. Forced overflow goes to `temp[5..]`, blocks Ready and uses the existing temp
-prep deadline. Expiry returns stock/pool copies and dispatches item `onDestroy` (`reason: 'temp'`). Each stash entry
+require a free slot in their own row. Forced overflow goes to `temp[5..]` and uses the existing temp prep deadline.
+
+Regulation permits Ready after an overflow confirmation (official screenshots, 2026-11-27). Expiry returns
+stock/pool copies without dispatching item `onDestroy`. Each stash entry
 sends its owner a private notice. `m.private.temp` contains only the five equipment slots and `stashCount` reveals
 only the hidden count. The client labels the row 装备区 and shows the stash count/rule separately from its slots.
 `g.move` accepts `{ area: 'temp', idx: 0..4 }` for items only with this switch. Boss benches retain the row −7 mapping.
@@ -135,9 +137,12 @@ untimed. Solo: free pick, no timer, no skip. Starting LP = `bands[id].totalHp` (
 
 `server/match/bandCommands.js` owns the command chain of a band with `skills` (currently 61 regulation strategies,
 74 skill rows). Covenant data has no command state. Unlocks advance monotonically by round, shop level, cumulative
-spending or bond member count. Each effect keeps its cost, round uses, total uses and ready round across command swaps.
-`ROUND_RESET` refills at prep start; `ALL_LIMIT` persists for the match; `DEFAULT` has no numeric stock. A cooldown N
-used in R is ready at R+N. These timing/stock choices are `[ASSUMED]` where the official tables specify no swap rule.
+spending or bond member count. Holding an effect keeps its cost, round uses, total uses and ready round, including
+across an in-place upgrade of the same chain. Picking that effect again from a 投机骰子 / 追随者们 draft replaces the
+record: cost returns to the row's `skill.cost`, uses and total uses return to 0, and it is ready (official screenshots,
+#1023, §37.429). `ROUND_RESET` refills at prep start; `ALL_LIMIT` persists for the match while the effect stays held;
+`DEFAULT` has no numeric stock. A cooldown N used in R is ready at R+N. These timing choices are `[ASSUMED]` where the
+official tables specify no clock.
 
 The private snapshot's `command` contains `effectId`, `bandId`, type, cost, cooldown, uses left, refusal reason, rich
 text, unlock parameters and exact valid targets. `g.command {effectId,target}` accepts `{}`, `{uid}`, `{slot}` or
@@ -159,9 +164,17 @@ ITEMS integration: import `openSkillChangeDraft(player, choiceId, ctx?)` from `s
 It returns false for unknown choices or commandless data. The pool is one row per other strategy chain, at the
 level the player would hold now: start at `skills[0]` and walk `next` while that row's unlock holds (the same rule
 as the held command). Official Followers screenshots (PR #940, 2026-11-14) include both ACTIVE and PASSIVE cards.
-A chain still on a NONE row is left out, as is the held chain. A resolved row whose buffs include
-`auto_chess_effect_replace` (变约 stays on the opening band) or `gain_band_skill_from_pool_in_prep` (追随者们' own
-per-round choice) is left out. `[ASSUMED]` exact server weights are unavailable. `commandDraft` exposes the first
+A chain still on a NONE row is left out, as is the held chain, except a leading empty NONE `band_skill_load_by_round`
+gate whose next row is ACTIVE and has `skill_transform_char_up_tier`: the draft offers that row from round 1
+(昆图斯, #1023). `[ASSUMED]` other leading round gates (但书, 信仰搅拌机) stay locked until their round. A resolved
+row is left out when it can no longer take effect: a PASSIVE with no buffs (opening LP only, 歌利亚); a row whose
+buffs are only `preparation_start_gain_chess_from_round` once every listed round has passed — the current round
+counts as passed once the phase is PREP or later, because these drafts open at or after `onPrepStart` (森蚺, Pith;
+芬 stays while any listed round is still ahead) `[ASSUMED]`. A resolved row whose buffs include
+`auto_chess_effect_replace` is left out unless every other buff is `skill_gain_bond_char` and `Match.bondPlayable`
+is true for that bond (歌蕾蒂娅; a grey 阿戈尔 core stays out; picking still applies 变约) `[ASSUMED]`.
+`gain_band_skill_from_pool_in_prep` (追随者们' own per-round choice) is left out. Touch (`auto_chess_change_map`)
+stays. `[ASSUMED]` exact server weights are unavailable. `commandDraft` exposes the first
 queued draft; `g.commandChoice {choiceId,idx}` takes a card. Ready waits for these choices, while bots and the prep
 deadline resolve them deterministically.
 
@@ -268,12 +281,18 @@ fields' `startAt` / `lastProgressAt` and the boss start by the paused time and r
 
 `drawDisabledBonds` retains the covenant result `{ drawn, staticOff, banned }`. With
 `config.version.rules.bondDraw === 'regulation'`, SINGLE also returns `choice: { groups: [ids, ids], picked: null }`;
-MULTI greys cores by difficulty from the version config (`bans.core`: 标准 0, 险境 / 绝境 / 终极 5; `server/match/pool.js`, DESIGN §37.128), and add-ons 2 below 险境, 5 from 险境 (§37.119). `Match.bondChoice` is settled by `pickBondGroup` during INFO_CHECK.
-`g.bondGroup { idx, setupRevision }` refuses stale revisions, non-integer/out-of-range indices, repeated choices,
-spectators, co-op, reroll votes and other phases. It responds with the ordinary intent acknowledgement.
-The choice rebuilds the provisional shared pool and every player's 自选 stock; no shop or chess acquisition runs
-while the choice is pending. `enterBandDraft` resolves an unchosen group to index 0 [ASSUMED]. Bots prefer their
-plan's/strategy's core, otherwise index 0. `completeSetupReroll` draws new groups and clears the choice.
+MULTI greys cores by difficulty from the version config (`bans.core`: 标准 0, 险境 / 绝境 / 终极 5; `server/match/pool.js`, DESIGN §37.128), and add-ons 2 below 险境, 5 from 险境 (§37.119). `Match.bondChoice` is set during INFO_CHECK: `enterInfoCheck` lets AI seats pick first, then
+`preselectBondGroup` activates index 0 (the official briefing opens with the first group lit, the owner's recording of
+2026-11-30; §37.408) and `pickBondGroup` switches it while INFO_CHECK runs, until that player is ready.
+`g.bondGroup { idx, setupRevision }` refuses stale revisions, non-integer/out-of-range indices, a ready player,
+spectators, co-op, reroll votes and other phases; the active group again is accepted and changes nothing. It responds
+with the ordinary intent acknowledgement. Every switch (`applyBondGroup`) rebuilds the drawn set from the opening's
+add-ons plus the other group, the provisional shared pool and every player's 自选 stock — no RNG, nothing taken — and no
+shop or chess acquisition runs while the choice can still change (`bondChoiceOpen`: unsettled or INFO_CHECK).
+`enterBandDraft` still resolves a choice settled nowhere else to index 0. Bots prefer their plan's/strategy's core,
+otherwise index 0; a seat handed to the AI (托管) mid-briefing re-picks with both groups open while the shown group is
+still the briefing's default (`_bondPreset`, match-internal), and keeps a group its player switched to. `completeSetupReroll` draws new
+groups and re-enters INFO_CHECK, so the new briefing opens on its own index 0.
 `m.public` adds `bondDraw: 'regulation'` and, for SINGLE, `bondChoice`; neither key is sent for covenant data.
 Reconnect uses the same snapshot, and test-input replay records the choice as an ordinary `handle` call.
 `GameData.bondsExclude` implements the regulation rule (all of an operator's core bonds grey; all its add-ons only
@@ -701,6 +720,12 @@ registry.garrison('SERVER_ADD_BOND_METHOD', {
 });
 ```
 
+A comma-separated `bbStr.bond` is a list (`ids` in `garrisons/meta.js`). `SERVER_ADD_BOND_BOARD_SELL_PRICE`
+(棘刺) adds the same capped on-board sell-price total to each listed bond and skips an inactive bond on its own.
+[ASSUMED] 「每回合至多叠加N层」 is that cap on each bond, matching the other multi-bond grants. V3_1's single
+`iberiaShip` is one bond and is unchanged. The sum is the carrier's own board (`chess` only); a teammate's
+board is not included.
+
 ### 2.4 The handler context (`ctx`)
 Reads: `playerId seat name round phase modeId difficulty isSolo isCoop data (frozen raw data) gd (GameData) rng`
 (`rng()`, `rng.int(n)`, `rng.pick(a)`, `rng.chance(p)`, `rng.shuffle(a)` — the match's meta stream, never
@@ -732,6 +757,8 @@ Writes (validated, never throw on bad input; funds and available stock stay non-
 | `offerItems(ids, { tier, label })` | the same for items (slots of kind `'item'`, drawn as item cards) — 凯瑟琳 定向投放 style (player report #6 after 0.1.0) |
 | `triggerGarrisons(uid, eventType, { asUid })` | run another owned chess's 特质 of that eventType now (铃兰 "触发…的获得时效果"); 投资人 still multiplies SERVER_GAIN; SERVER_PRICE cannot be triggered; depth-capped |
 | `setShopSlot(i, { kind, id, price?, frozen? } \| null)` | rewrite a shop slot (special refreshes) |
+| `armSpecialRefresh()` | arm one special refresh for the next roll — 佩佩's 2/4/6 upgrade lights the refresh button at once while the roll waits; returns the charges now pending |
+| `markSpecialRefresh()` | mark this roll as a special refresh (the slots panel plays its special clip). It also spends one 佩佩 charge — whoever calls it, a plugin's handler included — so a plugin's own special refresh clears the button while `band:pepe:special` still holds a charge and the next manual refresh is special again [ASSUMED: the spend belongs in 佩佩's own onRefresh; a caller-aware split is the alternative] |
 | `addDeployCap(n)` / `setDeployCapAtLeast(n)` | deploy cap (+effects; 人事部文档 = 9) |
 | `setBondCountBonus(bondId, n)` | extra member count for a bond |
 | `setDeviceActive(alias, on)` / `setTileOverride(r, c, 'melee'\|'ranged'\|'none')` | terrain changes of this player's board (legality + battle input `deviceOverrides`) |
@@ -1176,10 +1203,12 @@ PREP ready/acting · COMBAT/boss combat/done · UNITE helping/done · others don
 (+ the player's bounty enemies, tag `bounty`; boss rounds: the player's boss field, tag `boss` — the leader's entry with its
 spawn tile `start`, where the boss-field prep shows it —, + its bounties).
 
-`m.private boardOps` = `ps.alive ? [{ id: charId, golden?: 1 }] : []` — the chess pieces on the player's own board
-(its field record char, so a 替补 / 自选 slot shows the operator it actually deploys), for the alliance-bond flyout
-(「同盟盟约速查」).
-Board only: the hand, the temp area, equipment, summons (tokens), coordinates and `standInFor` are not copied; `[]` once
+`m.private boardOps` = `ps.alive ? [{ id: charId, golden?: 1, eq?: [0|1, …] }] : []` — the chess pieces on the player's
+own board (its field record char, so a 替补 / 自选 slot shows the operator it actually deploys), for the alliance-bond
+flyout (「同盟盟约速查」). `eq` lists the kinds of the items the piece carries, in order: `0` a normal item, `1` a fused
+(二合一) one (a `canFuse` record's `fuseResult`, GameData.fusedItemIds) — the official row's white / yellow bars over
+the portrait; no item id is sent.
+Board only: the hand, the temp area, item ids, summons (tokens), coordinates and `standInFor` are not copied; `[]` once
 the seat is eliminated. It is per-viewer on purpose: `m.public players[]` has NO `boardOps` — that view is one
 broadcast for every seat and the spectator bench, so the field there would bypass `g.watch` (§1.4). A teammate's
 operators reach the flyout through `g.peek` / `m.peek` (below) while the flyout is open — the standing roster channel —
@@ -1505,3 +1534,13 @@ the original item. See [the match rule and footage](design/match.md#stainless-up
 联防输入 `tempLayers` 继承本人余额并冻结，不再叠加，也不重新记为收益；Boss 本身没有联防。
 下一次进入休整期时由 `onPrepStart` 转换器读取、消耗，然后清除余额，多功能补剂同样适用。
 完整 API 和来源见 [临时层数约定](design/engine.md#temporary-bond-layers)。
+
+### noStack bonds
+
+In 规程 (`config.version.family === 'regulation'`), `noStack: true` bonds have no permanent or temporary layers. Prep-side grants, battle-result
+settlement and temporary conversion skip them. Recompute drops obsolete balances from saved player state;
+pending views and helper ordering also ignore them. They still count for activation-based effects.
+Highest-layer selection considers stacking bonds only. See [official recordings](research/no-hidden-bond-layers-20261125.md).
+
+Covenant versions retain hidden permanent and temporary balances, highest-layer targeting, totals and helper
+ranking as recorded by PRTS. The existing covenant 余 strategy still skips `noStack` targets.

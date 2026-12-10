@@ -335,8 +335,8 @@ that model: a model write the browser leaves out, or whose file fails to load, l
 battle music `audio.bgm.combatAlts` (the mode's own 开战 tracks, 骑士之日 / 无畏者, fixed per round) is not something a
 plugin changes: the client plays it instead of `combat` in the rounds it covers, so a plugin's `combat` is heard only
 where no such track plays. A track a plugin writes replaces that music in every version: the seasons' own tables
-(`audio.seasons`, docs/ASSETS.md "BGM" — 规程's lobby and leaders, 第一期's 开战) give that key up while the plugin is on
-(shared/plugins/visual.js layVisualOps). A player's own lobby music (大厅背景与音乐, `ui/lobbyMedia.js`) outranks a plugin's
+(`audio.seasons`, including a version-id key when that sub-version's banks differ, docs/ASSETS.md "BGM" — 规程's lobby and leaders, 第一期's 开战, 第三期下半's own table) give that key up while the plugin is on
+(shared/plugins/visual.js layVisualOps walks every key). A player's own lobby music (大厅背景与音乐, `ui/lobbyMedia.js`) outranks a plugin's
 `audio.bgm.lobby` in that player's browser while it is switched on. Writing an
 entry the installation has needs the permission `assets.override`, a new entry `assets.add` — the decision the permission
 is: a write to a path whose entry the installation's manifest already has is an override, whatever it writes there, so an
@@ -416,6 +416,16 @@ each appearance (not the token's own): official `skin_table.json` `charSkins[*].
 (pictures and Front/Back model, without lines), at most 64 per summon, under the same key rules. A summon has no picker and no
 `room.skins` entry: it wears what its owner wears (docs/SKINS.md), so the client draws
 `tokens[<tokenId>].skins[<owner skin id>]` and falls back to the summon's own model.
+
+**The local extraction writes these records too.** `tools/local-extract/extract.py --only skins` (docs/ASSETS.md
+"Official outfits and the picture gallery") reverses `charSkins[*].tokenSkinMap` and writes
+`tokens[<tokenId>].skins[<owner skin id>]` into the same plugin and `skins.json` overlay as the operator outfits: the
+avatar is the 180×180 `tokenSkinId` Sprite of `spritepack/ui_char_avatar_*.ab` (optional: without it the record has no
+`avatar` and the summon's own is the fallback), the model is the `tokenSkinId` prefab of `skinpack/<tokenId>.ab`,
+and the record carries no `voice`. An appearance is written only for an owner outfit the
+run selected — `--only skins/<charId>` includes that operator's summons, and `--limit N` counts operator outfits only —
+and one summon keeps at most 64. The plugin asks for `assets.add` because 11 of the 59 summons are not among the 60
+`token_*` entries of `data/assets.json`; the other 48 are `assets.override`.
 
 **Wearing a skin — docs/SKINS.md.** The overlay above is what a *server's owner* installs and what a player switches on
 for themself (`scope: ["personal"]`, 设置 → 外观插件); **no room and no host is involved**, and this version has no
